@@ -65,10 +65,15 @@
 # The hold is only taken on a runner on the broker flow (`useV2Flow` in its
 # .runner, or the broker listener in its log); elsewhere the listener still
 # reports the job after the worker exits, so the poll below is all there is.
-# And it is bounded by FLEET_DRAIN_FREEZE_MAX_S (120): a frozen listener sends
+# And it is bounded by FLEET_DRAIN_FREEZE_MAX_S (300): a frozen listener sends
 # no lock renewals, and a job whose renewals stop for ten minutes is failed as
-# a lost runner. The tail of a job, from this hook to the worker's exit, takes
-# seconds; past the bound the listener is let go and the poll takes over.
+# a lost runner. The tail of a job, from this hook to the worker's exit, is
+# mostly the runner's orphan sweep, which grows with how long the job ran on a
+# busy host. Over 2026-12-10..13 it was 3 s at the median; on forge the longest
+# of 4,377 was 76 s, on ultra 7 of 4,911 passed 120 s and the longest was 214 s.
+# 120 s, the first bound, would have let those 7 take a next job; 300 s covers
+# every one of them and stays half the lock's ten minutes. Past the bound the
+# listener is let go and the poll takes over.
 #
 # BOUNDED, ALWAYS. If the worker never exits — a wedged job is exactly the sort
 # of thing someone is draining a runner to deal with — this gives up and leaves
@@ -85,7 +90,7 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 DIR="${1:?usage: drain-stop-when-idle.sh <runner-dir> [timeout-seconds]}"
 TIMEOUT="${2:-3600}"
-FREEZE_MAX_S="${FLEET_DRAIN_FREEZE_MAX_S:-120}"
+FREEZE_MAX_S="${FLEET_DRAIN_FREEZE_MAX_S:-300}"
 
 [ -d "$DIR" ] || exit 0
 # No flag means the drain was cancelled between the hook firing and this
