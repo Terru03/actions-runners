@@ -8,6 +8,16 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ## [Unreleased]
 
+### Changed
+
+- **A draining runner's listener is held up to 300 s, not 120 s.** The hold
+  covers its last job's tail, mostly the runner's orphan sweep. Over
+  2026-12-10..13, 7 of 4,911 jobs on ultra had a tail past 120 s (longest
+  214 s), and past the bound a drain falls back to waiting for an idle moment,
+  which can let the runner take one more job. 300 s covers all of them and is
+  half the ten minutes a job lock survives without renewals.
+  `FLEET_DRAIN_FREEZE_MAX_S` still overrides it.
+
 ### Added
 
 - **`cockpit speed` shows the wait before a runner takes a job.** The speed

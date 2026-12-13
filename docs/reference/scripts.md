@@ -772,7 +772,7 @@ GitHub offered in between was never acknowledged, and goes to another runner.
 The hold is taken only on a runner on the broker flow (`useV2Flow` in its
 `.runner`, or the broker listener in its newest `_diag` log); elsewhere the
 listener still reports the job after the worker exits, and the poll is all
-there is. It lasts at most `FLEET_DRAIN_FREEZE_MAX_S` (120) seconds, since a
+there is. It lasts at most `FLEET_DRAIN_FREEZE_MAX_S` (300) seconds, since a
 frozen listener renews no job lock; past that the listener is let go and the
 poll takes over, and the next job's own hook tries again. A `--resume` lets the
 listener go at once. The hook starts it with an empty `RUNNER_TRACKING_ID`, so
