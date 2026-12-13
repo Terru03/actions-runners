@@ -164,6 +164,12 @@ cmd_install() {
   <key>KeepAlive</key><true/>
   <key>RunAtLoad</key><true/>
   <key>ThrottleInterval</key><integer>10</integer>
+  <!-- The runner plists GitHub's svc.sh writes say Interactive, so every build
+       they start runs at app priority. Without this fleetd ran as Standard
+       beneath them, and on a build host at load 100 it got about one
+       millisecond of CPU in twenty: requests waited seconds behind builds
+       (2026-12-13 profile on forge). Same footing as the runners, no higher. -->
+  <key>ProcessType</key><string>Interactive</string>
   <key>StandardOutPath</key><string>$LOG_DIR/fleetd.log</string>
   <key>StandardErrorPath</key><string>$LOG_DIR/fleetd.log</string>
 </dict>

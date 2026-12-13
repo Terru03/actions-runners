@@ -98,7 +98,35 @@ function scalar(v) {
   return unquote(s);
 }
 
+// Parsed documents, by their text. The fast loop lints every workflow file it
+// holds on every tick (730 on forge), and the files change only when a push
+// changes them: re-parsing all of them each time was the largest piece of
+// CPU left in fleetd's tick on 2026-12-13 (about a third of it), on a host so
+// loaded that every millisecond of CPU took tens of wall-clock ms to get.
+// Frozen, because every caller now shares one copy: a caller that changed it
+// would change it for the next.
+const PARSED_MAX = 4000;
+const parsed = new Map();
+
+function deepFreeze(v) {
+  if (v && typeof v === 'object' && !Object.isFrozen(v)) {
+    Object.freeze(v);
+    for (const k of Object.keys(v)) deepFreeze(v[k]);
+  }
+  return v;
+}
+
 export function parseYaml(text) {
+  const key = String(text ?? '');
+  const hit = parsed.get(key);
+  if (hit) return hit;
+  const out = deepFreeze(parseYamlText(key));
+  if (parsed.size >= PARSED_MAX) parsed.delete(parsed.keys().next().value);
+  parsed.set(key, out);
+  return out;
+}
+
+function parseYamlText(text) {
   const warnings = [];
   const rawLines = text.split(/\r?\n/);
 

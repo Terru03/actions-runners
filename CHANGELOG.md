@@ -21,6 +21,16 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **fleetd's event loop, third pass: priority and the workflow lint.** With
+  #172 live, forge's stalls fell from 20-40 s to 1-3 s, and a profile at load
+  87-104 on 18 cores showed why the rest remained: each 1 ms profiler sample
+  took 22 ms of wall clock, because fleetd ran as launchd's Standard process
+  type beneath runner jobs that GitHub's svc.sh starts as Interactive. The
+  fleetd plist (`fleetctl.sh install`) now says Interactive too, the runners'
+  footing and no higher. The largest piece of fleetd's own CPU was re-parsing
+  all 730 workflow files on every fast tick (16% of its samples); parseYaml now
+  keeps parsed documents by their text, frozen, so the lint costs 9 ms of CPU
+  a tick instead of 90 ms with the same 358 findings.
 - **fleetd's event loop, second pass: what the daytime profile found.** After
   #171, forge still logged `event loop blocked` lines of 2-30 s under daytime
   load (load 38-83 on 18 cores, swapping). A 5-minute profile named the rest.
