@@ -49,6 +49,22 @@ SVC
 
 svc_log() { cat "$TMP/$1/svc.log" 2>/dev/null | tr '\n' ',' ; }
 
+# Runs a command for at most $1 seconds. Not `timeout`: GNU coreutils, which
+# GitHub's macOS images do not have, and a missing `timeout` fails at once, so
+# every check after it passed or failed against a script that never ran.
+bounded() {
+  local secs="$1" pid watcher
+  shift
+  "$@" &
+  pid=$!
+  ( sleep "$secs"; kill "$pid" 2>/dev/null ) >/dev/null 2>&1 &
+  watcher=$!
+  wait "$pid" 2>/dev/null
+  kill "$watcher" 2>/dev/null
+  wait "$watcher" 2>/dev/null
+  return 0
+}
+
 echo
 echo "drain-runner.sh — an idle runner"
 make_runner app-ios testowner/app-ios host-app-ios
@@ -127,7 +143,7 @@ SLEEP_PID=$!
 ) &
 FAKE_PID=$!
 sleep 0.5
-timeout 20 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/app-busy" 4 >/dev/null 2>&1
+bounded 20 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/app-busy" 4 >/dev/null 2>&1
 check "does not stop a busy runner" "$(svc_log app-busy)" ""
 check "leaves the flag for the next attempt" "$([ -f "$TMP/app-busy/.drain-stop" ] && echo yes || echo no)" "yes"
 kill "$FAKE_PID" "$SLEEP_PID" 2>/dev/null
@@ -146,7 +162,7 @@ FLEET_ROOT="$TMP" "$ROOT/scripts/drain-runner.sh" app-upd --drain >/dev/null 2>&
 check "is seen as busy and marked draining" "$(head -1 "$TMP/app-upd/.drain")" "draining"
 check "is not stopped mid-job" "$(svc_log app-upd)" ""
 check "gets the drain-stop flag" "$([ -f "$TMP/app-upd/.drain-stop" ] && echo yes || echo no)" "yes"
-timeout 20 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/app-upd" 3 >/dev/null 2>&1
+bounded 20 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/app-upd" 3 >/dev/null 2>&1
 check "drain-stop-when-idle waits for that worker too" "$(svc_log app-upd)" ""
 kill "$UPD_PID" 2>/dev/null
 wait "$UPD_PID" 2>/dev/null
@@ -288,7 +304,7 @@ check "the runner is draining" "$(head -1 "$TMP/l-ack/.drain")" "draining"
 check "owned by who drained it" "$(sed -n 's/^by=//p' "$TMP/l-ack/.drain")" "tiers"
 check "with the flag for the completion hook" "$([ -f "$TMP/l-ack/.drain-stop" ] && echo yes || echo no)" "yes"
 check "and the listener is not left frozen" "$([ "$(proc_state "$LISTENER_PID")" = T ] && echo frozen || echo running)" "running"
-timeout 20 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/l-ack" 3 >/dev/null 2>&1
+bounded 20 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/l-ack" 3 >/dev/null 2>&1
 check "drain-stop-when-idle waits for it too" "$(svc_log l-ack)" ""
 end_listener
 
@@ -371,7 +387,7 @@ FLEET_ROOT="$TMP" "$ROOT/scripts/drain-runner.sh" q-next --drain --by=tiers >/de
 check "the busy runner is marked draining" "$(head -1 "$TMP/q-next/.drain")" "draining"
 check "and keeps running its job" "$(svc_log q-next)" ""
 # Started the way the completion hook starts it: while the worker is alive.
-timeout 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/q-next" 20 >/dev/null 2>&1 &
+bounded 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/q-next" 20 >/dev/null 2>&1 &
 DSW_PID=$!
 sleep 1
 check "the listener is held while the last job finishes" "$(frozen "$LISTENER_PID")" "frozen"
@@ -390,7 +406,7 @@ echo
 echo "drain-stop-when-idle.sh — a resume while the listener is held"
 make_queued_runner "$TMP" q-res 30
 FLEET_ROOT="$TMP" "$ROOT/scripts/drain-runner.sh" q-res --drain >/dev/null 2>&1
-timeout 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/q-res" 20 >/dev/null 2>&1 &
+bounded 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/q-res" 20 >/dev/null 2>&1 &
 DSW_PID=$!
 sleep 1
 check "the listener is held" "$(frozen "$LISTENER_PID")" "frozen"
@@ -414,7 +430,7 @@ echo "drain-stop-when-idle.sh — the hold is bounded"
 make_queued_runner "$TMP" q-max 30
 touch "$TMP/q-max/.drain-stop"
 printf 'draining\nrequested_at=1\n' > "$TMP/q-max/.drain"
-FLEET_DRAIN_FREEZE_MAX_S=2 timeout 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/q-max" 4 >/dev/null 2>&1
+FLEET_DRAIN_FREEZE_MAX_S=2 bounded 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/q-max" 4 >/dev/null 2>&1
 check "past the bound the listener is let go" "$(frozen "$LISTENER_PID")" "running"
 check "the job is still not touched" "$(alive "$WORKER_PID")" "alive"
 check "nothing is stopped" "$(svc_log q-max)" ""
@@ -428,7 +444,7 @@ echo "drain-stop-when-idle.sh — a runner not on the broker flow is not held"
 # exits, so it must not be frozen through that.
 make_queued_runner "$TMP" q-old 3 no
 touch "$TMP/q-old/.drain-stop"
-timeout 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/q-old" 2 >/dev/null 2>&1 &
+bounded 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/q-old" 2 >/dev/null 2>&1 &
 DSW_PID=$!
 sleep 1
 check "the listener runs on" "$(frozen "$LISTENER_PID")" "running"
@@ -462,7 +478,7 @@ QHOST="$(mktemp -d)"
 make_queued_runner "$QHOST" hq-busy 3
 FLEET_ROOT="$QHOST" "$ROOT/scripts/host-drain.sh" --off >/dev/null 2>&1
 check "--off leaves the busy runner draining" "$(head -1 "$QHOST/hq-busy/.drain")" "draining"
-timeout 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$QHOST/hq-busy" 20 >/dev/null 2>&1
+bounded 30 "$ROOT/scripts/drain-stop-when-idle.sh" "$QHOST/hq-busy" 20 >/dev/null 2>&1
 check "it takes no next job" "$(has "$QHOST/hq-busy/next-job")" "no"
 check "and stops after its current one" "$(cat "$QHOST/hq-busy/svc.log" 2>/dev/null | tr '\n' ',')" "stop,"
 check "the host's drain completes" "$(head -1 "$QHOST/hq-busy/.drain")" "drained"
