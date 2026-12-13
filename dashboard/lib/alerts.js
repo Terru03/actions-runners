@@ -32,6 +32,7 @@ import { shmPressure } from './shm.js';
 import { parseDiskHold } from './verdict.js';
 import {
   annotateActiveFromDb,
+  annotateActiveRuns,
   longRunningAlertFindings,
   DEFAULTS as LONG_RUNNING_DEFAULTS,
 } from './long-running.js';
@@ -148,8 +149,12 @@ export function alertScope(alert) {
 }
 
 export class Alerts {
-  constructor({ db, config, log, warn }) {
+  // durationBaselines: (opts) => baselines without waiting (fleetd passes its
+  // worker-built cache, lib/long-running.js createBaselineCache). Without it
+  // the long-running rule builds them here, synchronously, on every run.
+  constructor({ db, config, log, warn, durationBaselines = null }) {
     this.db = db;
+    this.durationBaselines = durationBaselines;
     this.config = config;
     this.log = log;
     this.warn = warn;
@@ -520,14 +525,16 @@ export class Alerts {
     // when fleetd does, the fields are already present and this is a no-op merge.
     try {
       const active = snapshot.active ?? [];
-      annotateActiveFromDb(this.db, active, {
+      const lr = {
         now,
         historyDays: c.longRunningHistoryDays ?? LONG_RUNNING_DEFAULTS.historyDays,
         percentile: c.longRunningPercentile ?? LONG_RUNNING_DEFAULTS.percentile,
         multiplier: c.longRunningMultiplier ?? LONG_RUNNING_DEFAULTS.multiplier,
         floorMs: c.longRunningFloorMs ?? LONG_RUNNING_DEFAULTS.floorMs,
         minSamples: c.longRunningMinSamples ?? LONG_RUNNING_DEFAULTS.minSamples,
-      });
+      };
+      if (this.durationBaselines) annotateActiveRuns(active, this.durationBaselines(lr), lr);
+      else annotateActiveFromDb(this.db, active, lr);
       for (const f of longRunningAlertFindings(active)) found.set(f.key, f);
     } catch { /* pre-migration db or empty history — skip silently */ }
 

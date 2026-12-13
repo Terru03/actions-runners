@@ -48,9 +48,12 @@ const likeEscape = (s) => s.replace(/[\\%_]/g, (c) => `\\${c}`);
 export function createJobClass({ db, now = () => Date.now(), shortJobS = () => DEFAULTS.shortJobS, ...opts } = {}) {
   const cfg = { ...DEFAULTS, ...opts };
   const stmt = {
+    // The unary + keeps the planner on (repo, job, ts) instead of (event, ts),
+    // which read every release of the window across all repos: 7.3 ms against
+    // 1.5 ms per lookup on forge, and the standby tiers look up every queued job.
     released: db.prepare(`
       SELECT ran_s FROM admission_events_dedup
-      WHERE event = 'released' AND repo = ? AND job = ? AND ts >= ? AND ran_s IS NOT NULL
+      WHERE +event = 'released' AND repo = ? AND job = ? AND ts >= ? AND ran_s IS NOT NULL
       ORDER BY ts DESC LIMIT ?`),
     jobs: db.prepare(`
       SELECT duration_ms FROM jobs

@@ -1,7 +1,7 @@
 // Queue ETAs: ranges, never a promise the queue cannot keep.
 import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
-import { estimateQueue, NEVER_STARTS } from '../lib/eta.js';
+import { estimateQueue, NEVER_STARTS, createEtaBaselines } from '../lib/eta.js';
 
 const MIN = 60 * 1000;
 const NOW = Date.UTC(2026, 8, 30, 15, 0, 0);
@@ -91,3 +91,20 @@ describe('estimateQueue', () => {
     assert.equal(eta.etaDoneMs, null);
   });
 });
+
+// fleetd passes its worker-built cache: the ETA must read p50 and p90 from it
+// and never query the database itself, which took seconds of the event loop on
+// forge's busy days.
+describe('createEtaBaselines with a shared cache', () => {
+  test('reads both percentiles from the cache, and not the database', () => {
+    const asked = [];
+    const cache = { get: (o) => { asked.push(o.percentile); return bl([['o/r', 'CI', o.percentile * MIN]]); } };
+    const noDb = new Proxy({}, { get: () => { throw new Error('the database was read'); } });
+    const eta = createEtaBaselines(noDb, { cache });
+    const b = eta(NOW);
+    assert.deepEqual(asked, [50, 90]);
+    assert.equal(b.p50.byWorkflow.get(wf('o/r', 'CI')).expectedMs, 50 * MIN);
+    assert.equal(b.p90.byWorkflow.get(wf('o/r', 'CI')).expectedMs, 90 * MIN);
+  });
+});
+

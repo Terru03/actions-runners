@@ -334,4 +334,42 @@ describe('GitHub ETag cache across a restart', () => {
     assert.equal(gh.importCache({ version: 1, entries: [['https://api.github.com/x', '"old"', { fresh: false }]] }), 0);
     assert.equal(gh.etags.get('https://api.github.com/x'), '"new"');
   });
+
+  // Unbounded, forge's cache reached 32,363 responses and 537 MB: 26 s to read
+  // at start, too big to write, and a 2.8 GB daemon under memory pressure.
+  test('keeps at most cacheMax responses, evicting the least recently used', async () => {
+    const reset = String(Math.floor(Date.now() / 1000) + 3000);
+    const h = (etag) => ({ 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': reset, ...(etag ? { etag } : {}) });
+    const real = globalThis.fetch;
+    const queue = [];
+    globalThis.fetch = async () => queue.shift();
+    try {
+      const gh = new GitHub({ log: () => {}, cacheMax: 3 });
+      gh.token = 't';
+      for (const n of [1, 2, 3]) {
+        queue.push(new Response(`{"n":${n}}`, { status: 200, headers: h(`"e${n}"`) }));
+        await gh.get(`r/${n}`, { attempts: 1 });
+      }
+      // A 304 on r/1 is a use: r/2 is now the oldest.
+      queue.push(new Response(null, { status: 304, headers: h() }));
+      assert.deepEqual((await gh.get('r/1', { attempts: 1 })).data, { n: 1 });
+      queue.push(new Response('{"n":4}', { status: 200, headers: h('"e4"') }));
+      await gh.get('r/4', { attempts: 1 });
+      const urls = [...gh.etags.keys()].map((u) => u.split('/').pop());
+      assert.deepEqual(urls, ['3', '1', '4']);
+      assert.equal(gh.cache.size, 3);
+      assert.equal(gh.cache.has('https://api.github.com/r/2'), false);
+    } finally {
+      globalThis.fetch = real;
+    }
+  });
+
+  test('an oversized file from before the bound imports only its newest cacheMax', () => {
+    const gh = new GitHub({ log: () => {}, cacheMax: 2 });
+    const entries = [1, 2, 3, 4].map((n) => [`https://api.github.com/r/${n}`, `"e${n}"`, { n }]);
+    assert.equal(gh.importCache({ version: 1, entries }), 2);
+    assert.deepEqual([...gh.etags.keys()].map((u) => u.split('/').pop()), ['3', '4']);
+    assert.deepEqual(gh.exportCache().entries.map((e) => e[2].n), [3, 4], 'and saves in use order, oldest first');
+  });
 });
+

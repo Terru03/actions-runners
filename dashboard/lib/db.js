@@ -444,6 +444,15 @@ export function openDb(path) {
   for (const [col, type] of [['priority', 'TEXT'], ['pr', 'TEXT']]) addColumn(db, 'admission_events', col, type);
   // /api/job-class reads a job's recent releases by repo and job id.
   db.exec('CREATE INDEX IF NOT EXISTS idx_admission_repo_job ON admission_events(repo, job, ts DESC)');
+  // A run's hook lines: the fast loop's admission-hold check reads them for
+  // every failed or cancelled run of the last two hours, and the run views for
+  // one run. Without this each read scanned every row (519,000 on forge by
+  // 2026-12-12; 4.4 s of the event loop in five busy minutes).
+  db.exec('CREATE INDEX IF NOT EXISTS idx_admission_run ON admission_events(run_id)');
+  // The run settler's stranded runs (lib/settle.js RunSettler.find), on every
+  // fast tick: `status != 'completed'` can use no ordinary index, so each read
+  // scanned every run (48,000 on forge, 824 ms with a cold page cache).
+  db.exec("CREATE INDEX IF NOT EXISTS idx_runs_open ON runs(seen_at) WHERE status != 'completed'");
   // The workflow's trigger (GITHUB_EVENT_NAME: pull_request, push, schedule,
   // workflow_dispatch, ...), so slot-hours can be split by what started them.
   // Named gh_event because TRIGGER is an SQL keyword. NULL before 2026-12-01.

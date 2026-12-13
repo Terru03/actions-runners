@@ -21,6 +21,26 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **fleetd's event loop, second pass: what the daytime profile found.** After
+  #171, forge still logged `event loop blocked` lines of 2-30 s under daytime
+  load (load 38-83 on 18 cores, swapping). A 5-minute profile named the rest.
+  The queue ETA (p50 and p90) and the alert engine (p95) each rebuilt duration
+  baselines synchronously, 12.8 s of the five minutes; they now read the same
+  worker-built cache as the long-running flag, which became a general read
+  worker (`lib/db-read-worker.js`) that also builds the slow loop's 60-day
+  concurrency history (a single 2.5 s block). The admission-hold check read
+  `admission_events` by `run_id` with no index, a 519,000-row scan for every
+  failed or cancelled run of the last two hours on every tick (4.4 s); the
+  stranded-run settler scanned all runs (824 ms with a cold page cache); both
+  are indexed. The GitHub ETag cache kept every response forever: 32,363 of
+  them, 537 MB on disk, 26 s to read at start, too big to save since 12-10
+  ("Invalid string length"), and a 2.8 GB daemon whose garbage collector took
+  7.6 s of the five minutes. It is now least-recently-used, at most 3,000, and
+  saved a slice at a time. Run upserts and runner transitions are written in
+  one transaction each tick, and job-class lookups use their (repo, job)
+  index (7.3 ms to 1.5 ms each). Several long blocks in the profile were the
+  host, not code (seconds between samples: fleetd paged out or not
+  scheduled); less memory and less work is what this daemon can do about it.
 - **fleetd no longer stops answering for seconds at a time.** On forge it held
   every request, `/api/health` and the hooks' `/api/job-class` included, for
   20-40 s about once a minute, so 316 of 2,147 holds from 12-05 to 12-12 got no

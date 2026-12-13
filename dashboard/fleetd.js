@@ -6,7 +6,7 @@
 // to reason about at 3am instead of two. Unlike the runner plists, ours sets
 // KeepAlive — the whole reason health.sh exists is that theirs do not.
 import http from 'node:http';
-import { readFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { existsSync, statSync, readFileSync, writeFileSync, mkdirSync, renameSync } from 'node:fs';
 import { join, dirname, extname, normalize } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,7 +71,7 @@ import { adviseAll } from './lib/concurrency-advisor.js';
 import { classifyQueuedRuns, classifyQueueCause, queuedJobLabels, lintFindingForRun } from './lib/queue-cause.js';
 import { createSettings, SCHEMA as SETTINGS_SCHEMA, ENV_ONLY } from './lib/settings.js';
 import { headroom, busyCount } from './lib/capacity.js';
-import { sizeFleet, concurrencyByRepo, queueEffect, sizingKey } from './lib/sizing.js';
+import { sizeFleet, sizingKey } from './lib/sizing.js';
 import { planScaleUp, planScaleDown } from './lib/autoscale.js';
 import { compareScenarios } from './lib/simulator.js';
 import {
@@ -88,6 +88,7 @@ import { createAdmission } from './lib/admission.js';
 import { ingestTestOutcomes, ingestShippedOutcomes } from './lib/test-results.js';
 import { annotateActiveRuns, createBaselineCache } from './lib/long-running.js';
 import { createLoopLagWatch } from './lib/loop-lag.js';
+import { createDbReadWorker } from './lib/db-read-worker.js';
 import { renderPrometheusMetrics } from './lib/metrics.js';
 import { classifyAnnotations, classifyCancelled, heldSeconds, HOLD_BLAME_MIN_S, workPassedFromSteps, runFailureClass } from './lib/failures.js';
 import { HaCoordinator } from './lib/ha.js';
@@ -254,10 +255,11 @@ const loopLag = createLoopLagWatch({
   },
 });
 
-// Duration baselines for the long-running flag, built on a worker thread
-// (createBaselineCache in lib/long-running.js has the numbers that moved them
-// off the fast loop).
-const baselineCache = createBaselineCache({ dbPath: CONFIG.db, warn: (m) => warn(m) });
+// History aggregates run on a worker thread with its own read-only connection
+// (lib/db-read-worker.js): duration baselines for the long-running flag, the
+// queue ETA and the alert engine, and the slow loop's sizing history.
+const dbReadWorker = createDbReadWorker({ dbPath: CONFIG.db, warn: (m) => warn(m) });
+const baselineCache = createBaselineCache({ worker: dbReadWorker, warn: (m) => warn(m) });
 
 // Lets requests that arrived during a long tick in between its stages, so the
 // longest a request waits is the longest single stage, not the whole tick.
@@ -281,11 +283,23 @@ try {
   const kept = gh.importCache(JSON.parse(readFileSync(GH_CACHE_FILE, 'utf8')));
   if (kept) log(`github: ${kept} cached responses kept from before the restart`);
 } catch { /* first start, or an unreadable file: start cold */ }
-function saveGithubCache() {
+// Built a slice at a time, yielding between slices: one JSON.stringify of the
+// whole cache held the event loop for as long as it took, and once the cache
+// passed 512 MB (forge, 2026-12-10) it threw "Invalid string length" after
+// doing so. `sync` is for SIGTERM, where nothing is waiting any more.
+async function saveGithubCache({ sync = false } = {}) {
   try {
+    const { version, savedAt, entries } = gh.exportCache();
+    const parts = [];
+    for (let i = 0; i < entries.length; i++) {
+      parts.push(JSON.stringify(entries[i]));
+      if (!sync && i % 200 === 199) await yieldToRequests();
+    }
+    const text = `{"version":${JSON.stringify(version)},"savedAt":${JSON.stringify(savedAt)},"entries":[${parts.join(',')}]}`;
     mkdirSync(CONFIG.stateDir, { recursive: true });
     const tmp = `${GH_CACHE_FILE}.tmp-${process.pid}`;
-    writeFileSync(tmp, JSON.stringify(gh.exportCache()));
+    if (sync) writeFileSync(tmp, text);
+    else await writeFile(tmp, text);
     renameSync(tmp, GH_CACHE_FILE);
   } catch (err) {
     warn('github cache save:', err.message);
@@ -476,6 +490,7 @@ const alerts = CONFIG.alertsEnabled
     config: { admissionMaxWaitS: CONFIG.admitMaxWaitS, ...loadAlertConfig(CONFIG.alertConfig, log) },
     log,
     warn,
+    durationBaselines: (opts) => baselineCache.get(opts),
   })
   : null;
 // Notifications can take longer than the fast cadence. Chain evaluations so two
@@ -606,7 +621,7 @@ function publish() {
 // The verdict remembers one thing between ticks — when each runner went
 // offline — so it lives for the life of the process.
 const verdictTracker = createVerdictTracker();
-const etaBaselines = createEtaBaselines(db);
+const etaBaselines = createEtaBaselines(db, { cache: baselineCache });
 const diskForecaster = createDiskForecaster(db);
 let postureCache = null;
 // When each GitHub-only runner (lib/fleet.js `unattributed`) was last listed
@@ -1018,6 +1033,21 @@ function persistRun(run) {
     run.updatedAt ?? null, run.url ?? null, run.durationMs ?? null, Date.now(),
     run.runAttempt ?? null, run.displayTitle ?? null, run.workflowPath ?? null,
     run.prNumber ?? null, run.actor ?? null, run.headCommitMsg ?? null);
+}
+
+// Runs fn (synchronous writes only: no await inside) in one transaction, or
+// as it is when one is already open, so a nested caller cannot break it.
+function persistInOneTransaction(fn) {
+  if (db.isTransaction) return fn();
+  db.exec('BEGIN');
+  try {
+    const out = fn();
+    db.exec('COMMIT');
+    return out;
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    throw err;
+  }
 }
 
 // `steps` is the job's step list as GitHub sent it, where the caller has it:
@@ -1531,35 +1561,40 @@ let concurrencyCache = new Map();
 // Whether the duplicates that exist actually shortened their repo's queue.
 let effectCache = [];
 
+// On the read worker: 60 days of jobs for the concurrency history and the
+// queue-effect splits took 2.5 s of the event loop in one block on forge's
+// busy days, once per slow tick. The page keeps the previous figures until
+// the new ones land.
+let concurrencyRefresh = null;
 function refreshConcurrency() {
-  try {
-    concurrencyCache = concurrencyByRepo(db, { days: 60 });
-  } catch (err) {
-    // Sizing degrades to "live queue only", which is still useful. Losing the
-    // history is not a reason to stop serving the page.
-    warn('sizing: concurrency history unavailable:', err.message);
-  }
-
-  try {
-    // One split per repo that has a duplicate, at the moment its FIRST duplicate
-    // was created. Earliest wins, because that is when the repo stopped being
-    // served by a single runner — which is the change being measured.
-    const splits = new Map();
-    for (const r of snapshot.runners ?? []) {
-      if ((r.instance ?? 1) < 2) continue;
-      let at;
-      try {
-        at = statSync(r.dir).birthtimeMs;
-      } catch {
-        continue;
-      }
-      const prev = splits.get(r.repo);
-      if (prev == null || at < prev) splits.set(r.repo, at);
+  if (concurrencyRefresh) return concurrencyRefresh;
+  // One split per repo that has a duplicate, at the moment its FIRST duplicate
+  // was created. Earliest wins, because that is when the repo stopped being
+  // served by a single runner — which is the change being measured.
+  const splits = new Map();
+  for (const r of snapshot.runners ?? []) {
+    if ((r.instance ?? 1) < 2) continue;
+    let at;
+    try {
+      at = statSync(r.dir).birthtimeMs;
+    } catch {
+      continue;
     }
-    effectCache = queueEffect(db, [...splits].map(([repo, at]) => ({ repo, at })));
-  } catch (err) {
-    warn('sizing: queue-effect unavailable:', err.message);
+    const prev = splits.get(r.repo);
+    if (prev == null || at < prev) splits.set(r.repo, at);
   }
+  concurrencyRefresh = dbReadWorker.run('sizing', { days: 60, splits: [...splits].map(([repo, at]) => ({ repo, at })) })
+    .then(({ concurrency, effect }) => {
+      concurrencyCache = concurrency;
+      effectCache = effect;
+    })
+    .catch((err) => {
+      // Sizing degrades to "live queue only", which is still useful. Losing the
+      // history is not a reason to stop serving the page.
+      warn('sizing: concurrency history unavailable:', err.message);
+    })
+    .finally(() => { concurrencyRefresh = null; });
+  return concurrencyRefresh;
 }
 
 // The names groups are inferred from, and the reason this is not simply "the
@@ -2417,7 +2452,11 @@ async function fastTick(progress = null) {
   }
 
   await yieldToRequests();
-  for (const r of allRuns) persistRun(r);
+  // One transaction for the lot, not one per run: each commit appends to the
+  // WAL, and enough of them run a checkpoint into the 500 MB file on this
+  // thread, which is where much of this loop's 2.1 s in five busy minutes on
+  // forge went (2026-12-13 profile).
+  persistInOneTransaction(() => { for (const r of allRuns) persistRun(r); });
   await yieldToRequests();
   // Before the failure pass, so a job that just settled as failed is classified
   // on this tick rather than ten minutes later.
@@ -2425,7 +2464,7 @@ async function fastTick(progress = null) {
   await settleCompletedRuns(allRuns).catch((err) => warn('settle jobs:', err.message));
   stage(progress, 'classify recent failures');
   await classifyRecentFailures(allRuns).catch((err) => warn('fast failure classification:', err.message));
-  recordTransitions(runners);
+  persistInOneTransaction(() => recordTransitions(runners));
   await yieldToRequests();
 
   if (started - lastSampleAt >= 60000) {
@@ -4914,7 +4953,8 @@ async function main() {
   // The slow loop refreshes this afterwards; without it here, the sizing panel
   // would show history-free recommendations for up to fifteen minutes after a
   // restart, which reads as the feature being broken rather than warming up.
-  refreshConcurrency();
+  // Awaited, not run here: it is built on the read worker.
+  await refreshConcurrency();
 
   // Remote hosts, restored from their newest heartbeat. Without this a
   // coordinator restart shows an empty fleet until every agent's next beat, which
@@ -5013,7 +5053,7 @@ async function main() {
       try {
         if (ha.isLeader) await slowTick();
       } catch (e) { warn('slow tick:', e.message); }
-      saveGithubCache();
+      await saveGithubCache();
       scheduleSlow();
     }, CONFIG.slowMs).unref?.();
   };
@@ -5080,9 +5120,9 @@ async function main() {
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     log(`${sig} — closing`);
-    saveGithubCache();
+    await saveGithubCache({ sync: true });
     loopLag.stop();
-    try { await baselineCache.close(); } catch {}
+    try { await dbReadWorker.close(); } catch {}
     try { await ha.close(); } catch {}
     try { db.close(); } catch {}
     process.exit(0);

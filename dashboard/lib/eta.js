@@ -26,8 +26,20 @@ const UNKNOWN_START_MS = [0, 2 * 60 * 1000];
 /**
  * p50 and p90 baselines, cached: the history they come from moves by a run or
  * two per tick, and the query scans 45 days.
+ *
+ * With `cache` (createBaselineCache, lib/long-running.js) they are built on
+ * the read worker and read without waiting, which is what fleetd does: built
+ * here, synchronously, the two took seconds of the event loop at a time on
+ * forge's busy days. Without one they are built here, as tests and tools do.
  */
-export function createEtaBaselines(db, { ttlMs = 5 * 60 * 1000 } = {}) {
+export function createEtaBaselines(db, { ttlMs = 5 * 60 * 1000, cache: shared = null } = {}) {
+  if (shared) {
+    return (now = Date.now()) => ({
+      at: now,
+      p50: shared.get({ percentile: 50, now }),
+      p90: shared.get({ percentile: 90, now }),
+    });
+  }
   let cache = null;
   return (now = Date.now()) => {
     if (cache && now - cache.at < ttlMs) return cache;

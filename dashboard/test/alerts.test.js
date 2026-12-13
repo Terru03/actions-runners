@@ -482,6 +482,36 @@ describe('long-running job alerts', () => {
     assert.deepEqual(announced(), ['Resolved: app · Build running long']);
   });
 
+  // fleetd hands in its worker-built baselines (lib/long-running.js
+  // createBaselineCache): the rule must use them, with this config's options,
+  // and not build its own on the event loop.
+  test('uses the baselines it is handed, asked with its own options', async () => {
+    logged = [];
+    const asked = [];
+    const handed = {
+      byWorkflow: new Map([['org/app\u0000Build', { expectedMs: 600000, n: 9, scope: 'workflow' }]]),
+      byRepo: new Map(),
+      fleet: { expectedMs: null, n: 0, scope: 'fleet' },
+    };
+    const alerts = new Alerts({
+      db,
+      config: { macos: false, webhook: null, offlineSettleMs: 0, longRunningFloorMs: 900000, longRunningMultiplier: 1.5, longRunningPercentile: 90 },
+      log: (...a) => logged.push(a.join(' ')),
+      warn: () => {},
+      durationBaselines: (opts) => { asked.push(opts); return handed; },
+    });
+    // No runs in the database: only the handed baselines can flag it.
+    const run = {
+      id: 9101, repo: 'org/app', workflowName: 'Build', status: 'in_progress',
+      startedAt: new Date(Date.now() - 20 * 60 * 1000).toISOString(),
+    };
+    const out = await alerts.run({ active: [run] });
+    assert.equal(out.opened, 1);
+    assert.ok([...alerts.open.keys()].includes('run:long-running:9101'));
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].percentile, 90);
+  });
+
   test('does not alert on in-progress runs still within threshold', async () => {
     seedBaseline('org/app', 'Build', 600000);
     const alerts = makeAlerts({ longRunningFloorMs: 900000, longRunningMultiplier: 1.5 });

@@ -8,8 +8,6 @@
 // Baselines degrade in steps when history is sparse: workflow → repo → fleet.
 // Without enough samples at any level, the run is left unflagged rather than
 // compared to a meaningless number.
-import { Worker } from 'node:worker_threads';
-
 export const DEFAULTS = {
   historyDays: 45,
   percentile: 95,
@@ -213,95 +211,78 @@ const EMPTY_BASELINES = Object.freeze({
   fleet: { expectedMs: null, n: 0, scope: 'fleet' },
 });
 
-const spawnBaselineWorker = (dbPath) =>
-  new Worker(new URL('./baselines-thread.js', import.meta.url), { workerData: { dbPath } });
+// The options that change what a build returns, as one key.
+const baselineKey = (o = {}) => [
+  o.percentile ?? DEFAULTS.percentile,
+  o.historyDays ?? DEFAULTS.historyDays,
+  o.minSamples ?? DEFAULTS.minSamples,
+].join(':');
 
 /**
- * Duration baselines built on a worker thread, off the event loop, and reused
- * for BASELINE_TTL_MS.
+ * Duration baselines built on the read worker (lib/db-read-worker.js), off the
+ * event loop, and reused for BASELINE_TTL_MS.
  *
- * The fast loop used to rebuild them on every tick, synchronously: on forge on
- * 2026-12-12 that read 24,000 runs and 92,000 jobs and sorted them, about
- * 150 ms of SQLite and 550 ms of JavaScript in which fleetd answered no
- * request. A worker has its own connection (read-only; WAL lets it read while
- * the main thread writes) and its own event loop, so however long the build
- * takes on a loaded host, no request waits for it.
+ * Three callers used to rebuild them synchronously: the fast tick's
+ * long-running flag (p95), the queue ETA (p50 and p90) and the alert engine
+ * (p95 again). On forge on 2026-12-12 one build read 24,000 runs and 92,000
+ * jobs and sorted them, about 150 ms of SQLite and 550 ms of JavaScript on a
+ * quiet night; in the daytime the three took 12.8 s of every 5 minutes, in
+ * blocks of seconds in which fleetd answered no request.
  *
- * get() never blocks: it returns the newest baselines it has (empty until the
- * first build lands, which reads as "not enough history" and flags nothing)
- * and starts a rebuild when they are older than the TTL.
+ * get() never blocks: it returns the newest baselines it has for those
+ * options (empty until the first build lands, which reads as "not enough
+ * history" and flags nothing) and starts a rebuild when they are older than
+ * the TTL or were never asked for. One rebuild builds every set asked for so
+ * far.
  *
  * @param {object} opts
- * @param {string} opts.dbPath - the database file the worker opens read-only
+ * @param {{ run: (task: string, args: object) => Promise<any> }} opts.worker
  * @param {number} [opts.ttlMs]
  * @param {(msg: string) => void} [opts.warn]
- * @param {(dbPath: string) => import('node:worker_threads').Worker} [opts.spawn] - tests
  */
-export function createBaselineCache({ dbPath, ttlMs = BASELINE_TTL_MS, warn = () => {}, spawn = spawnBaselineWorker } = {}) {
-  let value = null;
-  let requestedAt = -Infinity;
-  let worker = null;
-  let pending = null; // { resolve, reject } of the one build in flight
+export function createBaselineCache({ worker, ttlMs = BASELINE_TTL_MS, warn = () => {} } = {}) {
+  const wanted = new Map(); // key -> opts
+  const values = new Map(); // key -> baselines
+  let builtAt = -Infinity;
+  let inFlight = null;
 
-  const settle = (fn, arg) => {
-    const p = pending;
-    pending = null;
-    if (p) p[fn](arg);
-  };
-
-  const ensureWorker = () => {
-    if (worker) return worker;
-    worker = spawn(dbPath);
-    worker.unref?.();
-    worker.on('message', (msg) => {
-      if (msg?.error) settle('reject', new Error(msg.error));
-      else {
-        value = msg.baselines;
-        settle('resolve', value);
-      }
-    });
-    const lost = (err) => {
-      worker = null;
-      settle('reject', err);
-    };
-    worker.on('error', (err) => {
-      warn(`duration baselines worker: ${err.message}`);
-      lost(err);
-    });
-    worker.on('exit', (code) => lost(new Error(`duration baselines worker exited (${code})`)));
-    return worker;
+  const want = (opts) => {
+    const key = baselineKey(opts);
+    if (!wanted.has(key)) {
+      wanted.set(key, {
+        percentile: opts.percentile ?? DEFAULTS.percentile,
+        historyDays: opts.historyDays ?? DEFAULTS.historyDays,
+        minSamples: opts.minSamples ?? DEFAULTS.minSamples,
+      });
+    }
+    return key;
   };
 
   const cache = {
-    /** Rebuild now; resolves with the new baselines. Joins a build already in flight. */
+    /** Rebuild every set asked for now; resolves with this one's. Joins a build in flight. */
     refresh(opts = {}) {
-      if (pending) return pending.promise;
-      requestedAt = opts.now ?? Date.now();
-      let resolve;
-      let reject;
-      const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
-      pending = { resolve, reject, promise };
-      try {
-        ensureWorker().postMessage({ ...opts, now: requestedAt });
-      } catch (err) {
-        settle('reject', err);
+      const key = want(opts);
+      if (inFlight) {
+        return inFlight.then(() => (values.has(key) ? values.get(key) : cache.refresh(opts)));
       }
-      return promise;
+      const now = opts.now ?? Date.now();
+      builtAt = now;
+      inFlight = worker.run('baselines', { now, sets: [...wanted] })
+        .then((sets) => {
+          for (const [k, v] of sets) values.set(k, v);
+        })
+        .finally(() => { inFlight = null; });
+      return inFlight.then(() => values.get(key) ?? EMPTY_BASELINES);
     },
 
-    /** The newest baselines, without waiting; a rebuild starts when they are stale. */
+    /** The newest baselines for these options, without waiting. */
     get(opts = {}) {
+      const key = want(opts);
       const now = opts.now ?? Date.now();
-      if (!pending && now - requestedAt >= ttlMs) {
+      if (!inFlight && (now - builtAt >= ttlMs || !values.has(key))) {
         cache.refresh(opts).catch((err) => warn(`duration baselines: ${err.message}`));
       }
-      return value ?? EMPTY_BASELINES;
-    },
-
-    close() {
-      const w = worker;
-      worker = null;
-      return w ? w.terminate() : Promise.resolve();
+      return values.get(key) ?? EMPTY_BASELINES;
     },
   };
   return cache;

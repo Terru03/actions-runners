@@ -181,10 +181,23 @@ export function endpointClass(path) {
   return 'other';
 }
 
+// How many ETag'd responses are kept, newest-used first out last. One fast
+// tick touches about two per repo plus one per active run's job list, and the
+// slow loop the workflow files (730 on forge): a couple of thousand at most.
+// There was no bound at all, and every finished run's job list stayed for good:
+// on forge on 2026-12-13 the cache held 32,363 responses, 537 MB on disk, which
+// took 26 s to read at start, could no longer be written ("Invalid string
+// length" since 12-10), and held fleetd at a 2.8 GB footprint under memory
+// pressure, its garbage collector alone 7.6 s of every busy five minutes.
+export const ETAG_CACHE_MAX = 3000;
+
 export class GitHub {
-  constructor({ log }) {
+  constructor({ log, cacheMax = ETAG_CACHE_MAX }) {
     this.token = null;
     this.log = log;
+    this.cacheMax = cacheMax;
+    // Both in least-recently-used order: a hit or a store moves its URL to the
+    // end, and the front is evicted past cacheMax.
     this.etags = new Map();
     this.cache = new Map();
     this.rate = { remaining: null, limit: null, resetAt: null };
@@ -227,6 +240,25 @@ export class GitHub {
   // afternoon (2026-11-24, the coordinator move) ran the login out on their own.
   // A kept entry can never be wrong: GitHub still checks the ETag, and a changed
   // resource comes back 200 with the new body.
+  remember(url, etag, data) {
+    this.etags.delete(url);
+    this.cache.delete(url);
+    this.etags.set(url, etag);
+    this.cache.set(url, data);
+    while (this.etags.size > this.cacheMax) {
+      const oldest = this.etags.keys().next().value;
+      this.etags.delete(oldest);
+      this.cache.delete(oldest);
+    }
+  }
+
+  // A 304 is a use: the entry moves to the back of the eviction order.
+  touch(url) {
+    const etag = this.etags.get(url);
+    if (etag === undefined) return;
+    this.remember(url, etag, this.cache.get(url));
+  }
+
   exportCache() {
     const entries = [];
     for (const [url, etag] of this.etags) {
@@ -237,15 +269,24 @@ export class GitHub {
 
   importCache(saved) {
     if (saved?.version !== 1 || !Array.isArray(saved.entries)) return 0;
+    // The file is in use order, oldest first, so only its newest cacheMax are
+    // read: a file from before the bound (forge's held 32,363) shrinks to
+    // that on the next save.
+    const entries = saved.entries.slice(-this.cacheMax);
+    // What this process fetched itself is newer than anything on disk, so the
+    // file's entries go in front of it.
+    const fetched = [...this.etags].map(([url, etag]) => [url, etag, this.cache.get(url)]);
+    const fetchedUrls = new Set(this.etags.keys());
+    this.etags.clear();
+    this.cache.clear();
     let n = 0;
-    for (const e of saved.entries) {
+    for (const e of entries) {
       if (!Array.isArray(e) || typeof e[0] !== 'string' || typeof e[1] !== 'string') continue;
-      // What this process fetched itself is newer than anything on disk.
-      if (this.etags.has(e[0])) continue;
-      this.etags.set(e[0], e[1]);
-      this.cache.set(e[0], e[2]);
+      if (fetchedUrls.has(e[0])) continue;
+      this.remember(e[0], e[1], e[2]);
       n++;
     }
+    for (const [url, etag, data] of fetched) this.remember(url, etag, data);
     return n;
   }
 
@@ -333,6 +374,7 @@ export class GitHub {
 
       if (res.status === 304) {
         this.rateStrikes = 0;
+        this.touch(url);
         return { data: this.cache.get(url), notModified: true, status: 304 };
       }
 
@@ -381,8 +423,7 @@ export class GitHub {
       const data = await res.json();
       const newEtag = res.headers.get('etag');
       if (etag && newEtag) {
-        this.etags.set(url, newEtag);
-        this.cache.set(url, data);
+        this.remember(url, newEtag, data);
       }
       return { data, notModified: false, status: res.status };
     }
