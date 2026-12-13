@@ -45,6 +45,7 @@ Used by `register.sh`, `health.sh`, `status.sh`, `cleanup.sh`, `runs.sh`,
 | `FLEET_REPO_LIMIT` | `200` | Max repos discovery considers. |
 | `FLEET_LABEL_PREFIX` | `com.runner-fleet` | LaunchAgent label prefix. Set **before** install; do not change while loaded. |
 | `RUNNER_INSTANCE` | `1` | Instance number for `register.sh`. `RUNNER_INSTANCE=2` adds a second runner. |
+| `FLEET_DRAIN_FREEZE_MAX_S` | `120` | Longest a draining runner's listener is held frozen while its last job finishes, so it takes no next job. A frozen listener renews no job lock, so keep it well under ten minutes; past it the drain waits for an idle moment instead. See [`drain-stop-when-idle.sh`](reference/scripts.md#scriptsdrain-stop-when-idlesh). |
 
 ## Health repair
 

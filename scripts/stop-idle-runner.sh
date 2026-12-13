@@ -23,6 +23,15 @@
 # stop is sent while it is still frozen and only then is it let go, so the first
 # thing it does on waking is exit. A job GitHub offers in between was never
 # acknowledged, and goes to another runner.
+#
+# ONE FREEZER AT A TIME
+#
+# drain-stop-when-idle.sh holds a draining runner's listener frozen through the
+# end of its last job (see there). Anything else that freezes the listener lets
+# it go when it is done, and a thaw from here in the middle of that hold would
+# hand the listener back the next job the hold exists to keep from it. So every
+# freeze takes a lock first (runner_freeze_lock), and a runner whose lock is
+# held counts as busy: whoever holds it is already stopping the runner.
 
 # The seconds an accepted job may take to show a worker. Past this the log line
 # is about a job that died or was never acquired, not one about to start.
@@ -51,19 +60,71 @@ runner_accepted_job() {
   [ $((now - at)) -lt "$ACCEPTED_JOB_S" ]
 }
 
+runner_listeners() {
+  pgrep -a -f "$1/bin(\.[^/]+)?/Runner\.Listener" 2>/dev/null | tr '\n' ' '
+}
+
+# 0: this process now holds the runner's freeze lock. 1: a live process does.
+#
+# A lock whose holder is gone may have died with the listener frozen (a
+# SIGKILL runs no trap), so taking it over thaws the listener first. A lock
+# with no pid yet is one being taken this instant, not a stale one, unless it
+# has stayed that way for longer than taking it could take.
+runner_freeze_lock() {
+  local lock="$1/.drain-freeze.lock" holder age
+  if mkdir "$lock" 2>/dev/null; then
+    echo "$$" > "$lock/pid"
+    return 0
+  fi
+  holder="$(cat "$lock/pid" 2>/dev/null)"
+  if [ -n "$holder" ]; then
+    kill -0 "$holder" 2>/dev/null && return 1
+  else
+    age=$(( $(date +%s) - $(stat -f %m "$lock" 2>/dev/null || date +%s) ))
+    [ "$age" -lt 10 ] && return 1
+  fi
+  # shellcheck disable=SC2046  # a list of PIDs
+  kill -CONT $(runner_listeners "$1") 2>/dev/null
+  rm -rf "$lock"
+  mkdir "$lock" 2>/dev/null || return 1
+  echo "$$" > "$lock/pid"
+  return 0
+}
+
+runner_freeze_unlock() {
+  local lock="$1/.drain-freeze.lock"
+  [ "$(cat "$lock/pid" 2>/dev/null)" = "$$" ] && rm -rf "$lock"
+  return 0
+}
+
+# Send the stop while the listener is frozen, then let it go. svc.sh waits for
+# the service to exit, which a frozen listener cannot do, so it runs beside the
+# thaw. A second is ample for launchd to pass the signal down to the listener,
+# where it waits, so the first thing the listener does on waking is exit.
+stop_frozen_runner() {
+  local dir="$1" listeners="$2" stopper
+  (cd "$dir" && ./svc.sh stop >/dev/null 2>&1) &
+  stopper=$!
+  sleep 1
+  # shellcheck disable=SC2086
+  kill -CONT $listeners 2>/dev/null
+  wait "$stopper" 2>/dev/null
+}
+
 stop_idle_runner() {
-  local dir="$1" listeners stopper
+  local dir="$1" listeners
   runner_has_worker "$dir" && return 1
 
-  listeners="$(pgrep -a -f "$dir/bin(\.[^/]+)?/Runner\.Listener" 2>/dev/null | tr '\n' ' ')"
+  listeners="$(runner_listeners "$dir")"
   if [ -z "$listeners" ]; then
     (cd "$dir" && ./svc.sh stop >/dev/null 2>&1)
     return 0
   fi
 
-  # Never leave a listener frozen, however this script ends.
+  runner_freeze_lock "$dir" || return 1
+  # Never leave a listener frozen or the lock held, however this script ends.
   # shellcheck disable=SC2064,SC2086  # expanded now; a list of PIDs
-  trap "kill -CONT $listeners 2>/dev/null" EXIT
+  trap "kill -CONT $listeners 2>/dev/null; runner_freeze_unlock '$dir'" EXIT
   # shellcheck disable=SC2086
   kill -STOP $listeners 2>/dev/null
 
@@ -71,17 +132,12 @@ stop_idle_runner() {
     # shellcheck disable=SC2086
     kill -CONT $listeners 2>/dev/null
     trap - EXIT
+    runner_freeze_unlock "$dir"
     return 1
   fi
 
-  # svc.sh waits for the service to exit, which a frozen listener cannot do, so
-  # it runs beside the thaw. A second is ample for launchd to send the signal.
-  (cd "$dir" && ./svc.sh stop >/dev/null 2>&1) &
-  stopper=$!
-  sleep 1
-  # shellcheck disable=SC2086
-  kill -CONT $listeners 2>/dev/null
+  stop_frozen_runner "$dir" "$listeners"
   trap - EXIT
-  wait "$stopper" 2>/dev/null
+  runner_freeze_unlock "$dir"
   return 0
 }

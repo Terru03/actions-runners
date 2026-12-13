@@ -187,13 +187,20 @@ fi
 # Launched detached, with output discarded, and this hook returns immediately.
 # Doing the stop here instead would unload the LaunchAgent while the worker is
 # still reporting this job's result, turning a passing job into a lost runner —
-# see scripts/drain-stop-when-idle.sh.
+# see scripts/drain-stop-when-idle.sh. It is started now, while the worker is
+# still alive, because that is when it can freeze the listener before GitHub
+# offers it the next job.
+#
+# An empty RUNNER_TRACKING_ID, as for the other detached helpers: the runner's
+# end-of-job orphan sweep SIGKILLs what still carries the job's id, and this
+# process outlives the job by design. Killed outright while it holds the
+# listener frozen, it would leave the runner wedged, online and taking nothing.
 DRAIN_WS="${RUNNER_WORKSPACE:-${GITHUB_WORKSPACE:-}}"
 if [ -n "$DRAIN_WS" ]; then
   # .../<runner-dir>/_work/<repo>/<repo> — walk up to the directory holding _work.
   DRAIN_DIR="${DRAIN_WS%%/_work/*}"
   if [ -f "$DRAIN_DIR/.drain-stop" ] && [ -x "$ROOT/scripts/drain-stop-when-idle.sh" ]; then
-    nohup "$ROOT/scripts/drain-stop-when-idle.sh" "$DRAIN_DIR" >/dev/null 2>&1 &
+    RUNNER_TRACKING_ID="" nohup "$ROOT/scripts/drain-stop-when-idle.sh" "$DRAIN_DIR" >/dev/null 2>&1 &
   fi
 fi
 

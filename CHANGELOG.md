@@ -21,6 +21,20 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **A drained busy runner takes no new job and stops after its current one.**
+  `drain-stop-when-idle.sh` waited for the worker to exit and then stopped the
+  service, but with jobs queued the listener acquired the next one first: on
+  forge 2026-12-13 a drained runner logged "completed" at 18:07:16Z and
+  "Running job" for the next at 18:07:18Z, after every job for 70 minutes, and
+  `host-drain.sh --off` never finished. Started by the completion hook, it now
+  freezes the listener while the worker is still finishing (GitHub cannot offer
+  a busy runner anything), waits for the worker, which reports its own result on
+  the broker flow, and stops the service with the listener still frozen. Bounded
+  by the new `FLEET_DRAIN_FREEZE_MAX_S` (120); `--resume` lets the listener go
+  at once; freezes take a lock so no other drain thaws a held listener; the hook
+  starts it with an empty `RUNNER_TRACKING_ID` so the runner's orphan sweep
+  cannot kill it mid-hold.
+
 - **Job hooks read the job table instead of asking fleetd.** fleetd writes
   every job's class, p50, p90 and timeout to `.admission/job-class.tsv` every
   5 minutes from its read worker, and `job-started.sh` reads its row before it
