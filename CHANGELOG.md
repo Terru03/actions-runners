@@ -21,6 +21,22 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **A held job is let in within its timeout budget.** On forge 2026-12-12 agents'
+  `python` jobs (run 48988873973, a 70 s job) lost three attempts to their
+  30-minute `timeout-minutes`, two of them let in 200 s past a budget of 1572 s.
+  Two causes, both in the hook. The cap of `FLEET_ADMIT_BUDGET_OVER_MAX` jobs
+  past the limits counted every slot marked `over=budget`, including homelake's
+  `web`, let in an hour before and now inside the limit: a marked slot now
+  counts only while the lane or host is that far over. And fleetd stalls for
+  20-40 s about once a minute, longer than the hook's 3 s call to
+  `/api/job-class`: 316 of 2,147 holds since 12-05 had no answer, and a job
+  without one went in the heavy lane with no budget for its whole hold. The hook
+  now falls back to a cached answer up to `FLEET_ADMIT_CLASS_STALE_S` (a week)
+  old, asks at most every `FLEET_ADMIT_CLASS_RETRY_S` (30 s), and a held job
+  with no answer asks again at that interval; the answer sets its budget, and
+  moves a job it calls light to the light lane. The budget also leaves out what
+  the job used before the hook ran (its `Runner.Worker`'s age).
+
 - **A drain no longer kills a job the runner has just accepted.** Both drain
   paths looked for `Runner.Worker` and stopped the service if there was none,
   but the listener accepts a job a second or two before it starts a worker, and

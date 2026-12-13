@@ -136,6 +136,11 @@ So the hook gives each job its own bound, `FLEET_ADMIT_BUDGET` (`enforce` by
 default):
 
     budget = timeout-minutes − p90 of the job's recent runs − FLEET_ADMIT_BUDGET_SLACK_S
+             − what the job had used before the hook ran
+
+The last term is its `Runner.Worker`'s age when the hook starts ("Set up job"
+and the hooks before admission), which counts against `timeout-minutes` as the
+hold does.
 
 The daemon reads the job's `timeout-minutes` from its cached workflow files
 (`lib/job-timeout.js`: by `GITHUB_JOB` in the workflow `GITHUB_WORKFLOW_REF`
@@ -157,7 +162,22 @@ What the budget never overrides:
 
 - the disk floors, the memory hold and the Simulator limit;
 - `FLEET_ADMIT_BUDGET_OVER_MAX` (2): at most that many jobs run past the
-  limits this way at once.
+  limits this way at once. A slot marked `over=budget` counts only while the
+  job's lane (or the host) is that far over its limit: once the jobs it went in
+  beside have finished it runs inside the limit and is no longer over. Counting
+  the marks alone held two agents jobs on forge 2026-12-12 200 s past their
+  budget behind a job let in an hour before, and `timeout-minutes` ended both.
+
+**When the daemon does not answer.** The class and the timeout come from one
+`/api/job-class` call with a 3 s limit, and fleetd can stall longer (20-40 s,
+about once a minute on forge 2026-12-12; 316 of 2,147 holds over 12-05..12 had
+no answer). A job with no answer used to go in the heavy lane (`fallback`) with
+no budget for its whole hold: agents' `python`, a light 70 s job, lost three
+attempts to `timeout-minutes` that way. Now the hook uses the last cached
+answer up to `FLEET_ADMIT_CLASS_STALE_S` (a week) old (`lane_source: "stale"`),
+asks the daemon at most once per `FLEET_ADMIT_CLASS_RETRY_S` (30 s), and a held
+job with no answer at all asks again at that interval: the answer sets its
+budget, and a `fallback` job the answer calls light moves to the light lane.
 
 A job one of those still holds logs `budget-spent` once, with the reason, and
 waits as before. So does nothing for a job whose timeout is unknown, or whose

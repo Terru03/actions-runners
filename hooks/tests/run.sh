@@ -4,6 +4,10 @@
 set -uo pipefail
 
 HOOKS="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# CI runs this suite inside a real job: its workflow ref would change the
+# job-class cache key the cases write, and its own Runner.Worker would be
+# taken for each fake job's (FLEET_ADMIT_JOB_AGE_MAX_S is 0 below for that).
+unset GITHUB_WORKFLOW_REF
 BASE="${TMPDIR:-/tmp}/admit-test"
 ROOT=""
 LOG=""
@@ -43,6 +47,9 @@ setup() {
     # Off unless a case is about it: on a fresh root every job would first wait
     # 2 s for a swap-in baseline (admit_swap_prime).
     echo "FLEET_ADMIT_HEAVY_MAX_SWAPINS_PER_S=0"
+    # A real Runner.Worker above the suite (CI) is not the fake job's: its age
+    # would come off every budget. The case about the age turns it on.
+    echo "FLEET_ADMIT_JOB_AGE_MAX_S=0"
   } > "$ROOT/fleet.env"
   echo in_progress > "$RUN_STATUS"
   cat > "$BIN/gh" <<'EOF'
@@ -1784,6 +1791,159 @@ start_bg h-1
 wait_for "1" "events held" 10
 sleep 5
 ok "no budget asked or used" "$(count_in job_timeout_s "$LOG")$(events timeout)" "00"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
+echo "== budget: a job let in on its budget that now runs inside the limit does not count =="
+# forge 2026-12-12, run 48988873973: homelake's web, let in on its budget at
+# 17:20, still held one of the two over-budget places at 18:27 though the
+# heavy lane was only one job over. Two agents jobs whose budget was spent
+# waited 200 s more and timeout-minutes ended them. Here the lane is at its
+# limit of 1 with that one job, marked over, and nothing else.
+budget_setup 7 3000
+echo "FLEET_ADMIT_BUDGET_OVER_MAX=1" >> "$ROOT/fleet.env"
+OVER=$(fake_over_slot h-over)
+BEFORE=$(date +%s)
+start h-1
+AFTER=$(date +%s)
+R="$(row h-1 timeout)"
+ok "held first" "$(events held)" "1"
+ok "let in on its budget" "$(field "$R" over)" "budget"
+ok "no budget-spent: nothing is past the limit but the old mark" "$(events budget-spent)" "0"
+ok "waited its budget, no more" \
+  "$(W="$(field "$R" waited_s)"; [ "${W:-0}" -ge 3 ] && [ "${W:-0}" -le 4 ] && echo budget || echo "$W")" "budget"
+ok "returned within the budget's window" "$([ $((AFTER - BEFORE)) -le 5 ] && echo yes || echo no)" "yes"
+kill "$OVER" 2>/dev/null
+end_jobs
+
+echo "== budget: two jobs over the limit still fill a limit of 2 =="
+budget_setup 7 3000
+echo "FLEET_ADMIT_BUDGET_OVER_MAX=2" >> "$ROOT/fleet.env"
+LIVE=$(fake_slot h-busy)
+OVER1=$(fake_over_slot h-over1)
+OVER2=$(fake_over_slot h-over2)
+start_bg h-1
+wait_for "1" "events budget-spent" 15
+ok "held at the cap" "$(field "$(row h-1 budget-spent)" reason)" \
+  "2 job(s) already past the limits on their timeout budget, at the limit of 2"
+kill "$OVER1" 2>/dev/null
+wait_for "1" "events timeout" 15
+ok "one over slot freeing lets it in" "$(field "$(row h-1 timeout)" over)" "budget"
+kill "$LIVE" "$OVER2" 2>/dev/null
+end_jobs
+
+# A daemon that does not answer (curl's timeout, exit 28) until the
+# FAIL_FIRST'th call, then says the job is light with a 7 s timeout. Counts
+# its calls in $ROOT/curl-n.
+silent_daemon() {
+  budget_setup 7 3000
+  echo "FLEET_ADMIT_CLASS_RETRY_S=${2:-1}" >> "$ROOT/fleet.env"
+  cat > "$BIN/curl" <<CURL
+#!/usr/bin/env bash
+case "\$*" in
+  *fleet.test/api/job-class*)
+    n=\$(( \$(cat "$ROOT/curl-n" 2>/dev/null || echo 0) + 1 ))
+    echo "\$n" > "$ROOT/curl-n"
+    [ "\$n" -gt "$1" ] || exit 28
+    printf '{"repo":"acme/x","job":"build","class":"light","p50Ms":70000,"p90Ms":3000,"n":30,"source":"admission","shortJobS":90,"timeoutS":7}'
+    exit 0 ;;
+esac
+exit 7
+CURL
+  chmod +x "$BIN/curl"
+}
+# A cached daemon answer for runner $1's job, $2 seconds old.
+cached_class() {
+  mkdir -p "$ROOT/.admission/job-class"
+  printf 'class=%s\nts=%s\np50=70\np90=3\ntimeout=7\n' "$3" "$(( $(date +%s) - $2 ))" \
+    > "$ROOT/.admission/job-class/acme_$1__build__"
+}
+
+echo "== class: a silent daemon falls back to an answer past its TTL =="
+silent_daemon 99
+cached_class x-1 3600 light
+LIVE=$(fake_slot h-busy)
+start x-1
+R="$(row x-1 admitted)"
+ok "a light job in the light lane, not the fallback heavy one" "$(field "$R" lane)" "light"
+ok "the source says the answer is stale" "$(field "$R" lane_source)" "stale"
+ok "not held" "$(events held)" "0"
+ok "asked the daemon once, not once per question" "$(cat "$ROOT/curl-n")" "1"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
+echo "== class: the stale answer gives a held job its budget =="
+silent_daemon 99
+cached_class h-1 3600 heavy
+LIVE=$(fake_slot h-busy)
+start h-1
+R="$(row h-1 timeout)"
+ok "let in on its budget" "$(field "$R" over)" "budget"
+ok "budget from the cached timeout" "$(field "$R" budget_s)" "3"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
+echo "== class: an answer older than FLEET_ADMIT_CLASS_STALE_S is none =="
+silent_daemon 99
+echo "FLEET_ADMIT_CLASS_STALE_S=60" >> "$ROOT/fleet.env"
+cached_class x-1 3600 light
+LIVE=$(fake_slot h-busy)
+start_bg x-1
+wait_for "1" "events held" 10
+ok "the fallback lane" "$(field "$(row x-1 held)" lane_source)" "fallback"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
+echo "== class: a held job asks again, and a late 'light' moves it to the light lane =="
+# forge 2026-12-12: agents' python (a 70 s job) got no answer, waited in the
+# heavy lane, and lost to timeout-minutes three times.
+silent_daemon 1 2
+LIVE=$(fake_slot h-busy)
+BEFORE=$(date +%s)
+start x-1
+AFTER=$(date +%s)
+ok "held first, in the fallback heavy lane" \
+  "$(field "$(row x-1 held)" lane)/$(field "$(row x-1 held)" lane_source)" "heavy/fallback"
+R="$(row x-1 admitted)"
+ok "admitted in the light lane" "$(field "$R" lane)/$(field "$R" lane_source)" "light/history"
+ok "not over any limit" "$(field "$R" over)" ""
+ok "within a retry or two" "$([ $((AFTER - BEFORE)) -le 6 ] && echo yes || echo no)" "yes"
+ok "its slot is a light one" "$(count_in '^lane=light$' "$ROOT/.admission/slots/x-1")" "1"
+ok "out of the heavy line" "$(ls "$ROOT/.admission/waiters" 2>/dev/null | wc -l | tr -d ' ')" "0"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
+echo "== class: a held heavy job with no answer gets its budget from a later one =="
+silent_daemon 1 1
+LIVE=$(fake_slot h-busy)
+start h-1
+R="$(row h-1 timeout)"
+ok "held with no budget at first" "$(field "$(row h-1 held)" budget_s)" ""
+ok "let in on the budget it got later" "$(field "$R" over)/$(field "$R" budget_s)" "budget/3"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
+echo "== budget: time the job used before the hook counts against it =="
+budget_setup 9 3000
+echo "FLEET_ADMIT_JOB_AGE_MAX_S=600" >> "$ROOT/fleet.env"
+LIVE=$(fake_slot h-busy)
+# A stand-in Runner.Worker that spends 2 s before it runs the hook, as "Set
+# up job" does.
+cat > "$BIN/Runner.Worker" <<EOF
+#!/usr/bin/env bash
+sleep 2
+FLEET_ROOT="$ROOT" RUNNER_NAME=h-1 GITHUB_REPOSITORY=acme/h-1 \\
+  GITHUB_RUN_ID=300 GITHUB_JOB=build FAKE_RUN_STATUS="$RUN_STATUS" \\
+  PATH="$BIN:\$PATH" bash -e "$HOOKS/job-started.sh" >/dev/null 2>&1
+sleep 30
+EOF
+chmod +x "$BIN/Runner.Worker"
+bash "$BIN/Runner.Worker" >/dev/null 2>&1 &
+JOBPIDS+=("$!")
+wait_for "1" "events timeout" 15
+R="$(row h-1 timeout)"
+ok "the budget leaves out the 2 s already used (9 - 3 - 1 - 2)" \
+  "$(B="$(field "$R" budget_s)"; [ "${B:-0}" -ge 2 ] && [ "${B:-0}" -le 3 ] && echo used || echo "$B")" "used"
 kill "$LIVE" 2>/dev/null
 end_jobs
 

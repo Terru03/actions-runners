@@ -199,8 +199,29 @@ LAST_PRIORITY_CHECK=-1
 LOGGED_HOLD=""
 admit_resolve_wait_owner
 admit_resolve_worker_log || true
+# What the job had used of its timeout-minutes before this hook ran ("Set up
+# job", the hooks above), which the budget leaves out. A worker older than
+# FLEET_ADMIT_JOB_AGE_MAX_S is not taken for this job's.
+ADMIT_JOB_AGE_S=0
+if [ "$ADMIT_WAIT_OWNER_KIND" = worker ] && [ "$ADMIT_JOB_AGE_MAX" -gt 0 ]; then
+  ADMIT_JOB_AGE_S="$(admit_job_age "$ADMIT_WAIT_OWNER_PID")"
+  [ "$ADMIT_JOB_AGE_S" -le "$ADMIT_JOB_AGE_MAX" ] 2>/dev/null || ADMIT_JOB_AGE_S=0
+fi
 while :; do
   WAITED=$(($(admit_now) - ADMIT_WAIT_START))
+  # Held without the daemon's answer: ask again now and then (a stalled
+  # daemon must not leave a light job in the heavy lane, or any job without
+  # its budget, for the whole hold).
+  if [ "$ANNOUNCED" -eq 1 ]; then
+    HAD_BUDGET="$ADMIT_BUDGET_S"
+    if admit_daemon_retry "$WAITED"; then
+      admit_leave_waiters
+      echo "fleet: the dashboard has answered: a light job — moving it to the light lane"
+    fi
+    if [ -z "$HAD_BUDGET" ] && [ -n "$ADMIT_BUDGET_S" ]; then
+      echo "fleet: its timeout-minutes allow ${ADMIT_BUDGET_S}s of waiting; then it starts past the limit"
+    fi
+  fi
   BUSY=0
   SIMULATOR_BUSY=0
   STRICT_LIMIT=0
@@ -301,7 +322,7 @@ while :; do
         BUDGET_WHY="$(admit_budget_host_blocker)"
       fi
       if [ -z "$BUDGET_WHY" ]; then
-        BUDGET_OVER="$(admit_budget_over_count)"
+        BUDGET_OVER="$(admit_budget_over_count "$BUSY")"
         if [ "$BUDGET_OVER" -ge "$ADMIT_BUDGET_OVER_MAX" ]; then
           BUDGET_WHY="$BUDGET_OVER job(s) already past the limits on their timeout budget, at the limit of $ADMIT_BUDGET_OVER_MAX"
         elif [ "$ADMIT_BUDGET" = observe ]; then

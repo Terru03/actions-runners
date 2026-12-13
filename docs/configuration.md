@@ -345,6 +345,7 @@ judge the host by the limits the hooks actually enforce. After changing any of t
 | `FLEET_ADMIT_BUDGET_SLACK_S` | `120` | Kept back from the budget for checkout, post steps and "Complete job". |
 | `FLEET_ADMIT_BUDGET_OVER_MAX` | `2` | At most this many jobs running past the limits on their budget at once. |
 | `FLEET_ADMIT_BUDGET_MIN_S` | `60` | A budget under this is none: the job's runs fill its timeout. |
+| `FLEET_ADMIT_JOB_AGE_MAX_S` | `600` | The budget leaves out the job's `Runner.Worker` age when the hook starts; a worker older than this is not taken for the job's own. `0` turns it off. |
 | `FLEET_ADMIT_CANCEL_POLL_S` | `30` | How often a held hook checks whether GitHub has completed or cancelled its run. |
 | `FLEET_ADMIT_STATUS_URL` | `http://127.0.0.1:${FLEET_PORT:-7878}/api/run-status` | Where a held hook asks for its run's status before trying `gh` and `curl`. Jobs run without the keychain, so the daemon's token is the one that works. Empty skips the daemon. |
 | `FLEET_ADMIT_MIN_FREE_DISK_GB` | `40` | Refuse job (then admit after max wait) below this much usable disk: plain free plus what macOS can purge, as macOS reports it for important use. |
@@ -363,6 +364,8 @@ judge the host by the limits the hooks actually enforce. After changing any of t
 | `FLEET_ADMIT_LIGHT_PATTERNS` | (none) | The same, always light. An exact entry (`repo:job` or `owner/repo:job`) beats a heavy wildcard. |
 | `FLEET_ADMIT_SHORT_JOB_S` | `90` | A job the patterns do not name is light when its recent median run (`/api/job-class`) is under this many seconds, with at least 5 runs; otherwise heavy. |
 | `FLEET_ADMIT_CLASS_CACHE_S` | `300` | How long the hook reuses the daemon's answer for one repo and job. |
+| `FLEET_ADMIT_CLASS_STALE_S` | `604800` | When the daemon does not answer, a cached answer up to this old stands in (`lane_source: "stale"`). |
+| `FLEET_ADMIT_CLASS_RETRY_S` | `30` | After an unanswered call the hook waits this long before asking again; a held job with no answer asks again at this interval. |
 | `FLEET_ADMIT_CLASS_URL` | `/api/job-class` beside `FLEET_ADMIT_STATUS_URL` | Where the hook asks a job's class. Empty, or an empty `FLEET_ADMIT_STATUS_URL`, skips it: unnamed jobs are then heavy. |
 
 ### Priority lane variables

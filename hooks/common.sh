@@ -210,6 +210,22 @@ ADMIT_SHORT_JOB_S="$(admit_int "${FLEET_ADMIT_SHORT_JOB_S:-}" 90)"
 # dozen jobs from one push then costs the daemon one request per job name.
 ADMIT_CLASS_TTL="$(admit_int "${FLEET_ADMIT_CLASS_CACHE_S:-}" 300)"
 ADMIT_CLASSES="$ADMIT_STATE/job-class"
+# When the daemon does not answer, a cached answer up to this old stands in
+# for it. fleetd on forge stalls for 20-40 s about once a minute (measured
+# 2026-12-12), longer than the 3 s the hook gives it, and 316 of 2,147 holds
+# over 12-05..12 got no answer. Without one a job is put in the heavy lane
+# (fallback) and has no timeout budget: on 12-12 agents' `python`, a light
+# 70 s job, was held that way until timeout-minutes ended it. A job's class
+# and timeout change slowly, so last week's answer beats none.
+ADMIT_CLASS_STALE="$(admit_int "${FLEET_ADMIT_CLASS_STALE_S:-}" 604800)"
+# How often a held job asks again while it has no answer at all.
+ADMIT_CLASS_RETRY="$(admit_int "${FLEET_ADMIT_CLASS_RETRY_S:-}" 30)"
+[ "$ADMIT_CLASS_RETRY" -lt 1 ] && ADMIT_CLASS_RETRY=1
+# The budget leaves out what the job used before the hook ran, its
+# Runner.Worker's age (admit_job_age). A worker older than this is not taken
+# for the job's own: 0 turns it off.
+# shellcheck disable=SC2034  # used by job-started.sh after this file is sourced
+ADMIT_JOB_AGE_MAX="$(admit_int "${FLEET_ADMIT_JOB_AGE_MAX_S:-}" 600)"
 # Where the job's class is asked, next to /api/run-status by default: an empty
 # FLEET_ADMIT_STATUS_URL (a host whose daemon is elsewhere) skips this too.
 if [ -n "${FLEET_ADMIT_CLASS_URL+x}" ]; then
@@ -981,12 +997,43 @@ ADMIT_DAEMON_P50_S=""
 # seconds, for the timeout budget; empty when the daemon does not know them.
 ADMIT_DAEMON_TIMEOUT_S=""
 ADMIT_DAEMON_P90_S=""
+# 1 when the answer is a cached one past ADMIT_CLASS_TTL, read because the
+# daemon did not answer (ADMIT_CLASS_STALE).
+ADMIT_DAEMON_STALE=0
+# When this hook last asked the daemon and got nothing: until
+# ADMIT_CLASS_RETRY has passed it does not ask again, so a stalled daemon
+# costs a job's start one 3 s timeout rather than one per caller.
+ADMIT_DAEMON_FAILED_AT=""
+
+# Reads the cached answer in $1 into ADMIT_DAEMON_*, when it is younger than
+# $2 seconds and was written with the median and the timeout (an answer from
+# before those were kept is asked again, so a known job is never read as
+# unknown for a whole TTL). Non-zero otherwise.
+admit_daemon_cache_read() {
+  local file="$1" max_age="$2" ts cls p50 p90 timeout
+  [ -f "$file" ] && grep -q '^p50=' "$file" 2>/dev/null && grep -q '^timeout=' "$file" 2>/dev/null || return 1
+  ts="$(sed -n 's/^ts=//p' "$file" 2>/dev/null | head -1)"
+  cls="$(sed -n 's/^class=//p' "$file" 2>/dev/null | head -1)"
+  case "$ts" in '' | *[!0-9]*) return 1 ;; esac
+  case "$cls" in light | heavy | unknown) ;; *) return 1 ;; esac
+  [ $(($(admit_now) - ts)) -lt "$max_age" ] || return 1
+  p50="$(sed -n 's/^p50=//p' "$file" 2>/dev/null | head -1)"
+  p90="$(sed -n 's/^p90=//p' "$file" 2>/dev/null | head -1)"
+  timeout="$(sed -n 's/^timeout=//p' "$file" 2>/dev/null | head -1)"
+  ADMIT_DAEMON_CLASS="$cls"
+  case "$p50" in '' | *[!0-9]*) ;; *) ADMIT_DAEMON_P50_S="$p50" ;; esac
+  case "$p90" in '' | *[!0-9]*) ;; *) ADMIT_DAEMON_P90_S="$p90" ;; esac
+  case "$timeout" in '' | *[!0-9]*) ;; *) ADMIT_DAEMON_TIMEOUT_S="$timeout" ;; esac
+  return 0
+}
+
 admit_daemon_class() {
-  local repo="${GITHUB_REPOSITORY:-}" job="${GITHUB_JOB:-}" key file now ts cls p50 p90 timeout body tmp wf
+  local repo="${GITHUB_REPOSITORY:-}" job="${GITHUB_JOB:-}" key file now cls p50 p90 timeout body tmp wf
   ADMIT_DAEMON_CLASS=""
   ADMIT_DAEMON_P50_S=""
   ADMIT_DAEMON_TIMEOUT_S=""
   ADMIT_DAEMON_P90_S=""
+  ADMIT_DAEMON_STALE=0
   [ -n "$repo" ] && [ -n "$job" ] || return 1
   [ -n "$ADMIT_CLASS_URL" ] && command -v curl >/dev/null 2>&1 || return 1
   # The workflow the job runs under, so the daemon can tell two workflows'
@@ -996,36 +1043,26 @@ admit_daemon_class() {
   key="$(printf '%s__%s__%s' "$repo" "$job" "${wf##*/}" | tr -c 'A-Za-z0-9._-' '_')"
   file="$ADMIT_CLASSES/$key"
   now="$(admit_now)"
-  # A cached answer from before the median or the timeout was kept (no p50=
-  # or timeout= line) is asked again, so a known job is never read as unknown
-  # for a whole TTL.
-  if [ -f "$file" ] && grep -q '^p50=' "$file" 2>/dev/null && grep -q '^timeout=' "$file" 2>/dev/null; then
-    ts="$(sed -n 's/^ts=//p' "$file" 2>/dev/null | head -1)"
-    cls="$(sed -n 's/^class=//p' "$file" 2>/dev/null | head -1)"
-    p50="$(sed -n 's/^p50=//p' "$file" 2>/dev/null | head -1)"
-    p90="$(sed -n 's/^p90=//p' "$file" 2>/dev/null | head -1)"
-    timeout="$(sed -n 's/^timeout=//p' "$file" 2>/dev/null | head -1)"
-    case "$ts" in
-      '' | *[!0-9]*) ;;
-      *)
-        if [ $((now - ts)) -lt "$ADMIT_CLASS_TTL" ] && [ -n "$cls" ]; then
-          ADMIT_DAEMON_CLASS="$cls"
-          case "$p50" in '' | *[!0-9]*) ;; *) ADMIT_DAEMON_P50_S="$p50" ;; esac
-          case "$p90" in '' | *[!0-9]*) ;; *) ADMIT_DAEMON_P90_S="$p90" ;; esac
-          case "$timeout" in '' | *[!0-9]*) ;; *) ADMIT_DAEMON_TIMEOUT_S="$timeout" ;; esac
-          return 0
-        fi
-        ;;
-    esac
+  admit_daemon_cache_read "$file" "$ADMIT_CLASS_TTL" && return 0
+  # No answer: an older cached one, or nothing.
+  body=""
+  if [ -z "$ADMIT_DAEMON_FAILED_AT" ] || [ $((now - ADMIT_DAEMON_FAILED_AT)) -ge "$ADMIT_CLASS_RETRY" ]; then
+    ADMIT_DAEMON_FAILED_AT="$now"
+    body="$(curl -fsS --max-time 3 -G "$ADMIT_CLASS_URL" \
+      --data-urlencode "repo=$repo" --data-urlencode "job=$job" \
+      --data-urlencode "short_s=$ADMIT_SHORT_JOB_S" \
+      --data-urlencode "workflow=${GITHUB_WORKFLOW_REF:-}" 2>/dev/null)" || body=""
   fi
-  body="$(curl -fsS --max-time 3 -G "$ADMIT_CLASS_URL" \
-    --data-urlencode "repo=$repo" --data-urlencode "job=$job" \
-    --data-urlencode "short_s=$ADMIT_SHORT_JOB_S" \
-    --data-urlencode "workflow=${GITHUB_WORKFLOW_REF:-}" 2>/dev/null)" || return 1
   cls="$(printf '%s' "$body" | sed -n 's/.*"class":"\([a-z]*\)".*/\1/p' | head -1)"
   case "$cls" in
-    light | heavy | unknown) ;;
-    *) return 1 ;;
+    light | heavy | unknown) ADMIT_DAEMON_FAILED_AT="" ;;
+    *)
+      if admit_daemon_cache_read "$file" "$ADMIT_CLASS_STALE"; then
+        ADMIT_DAEMON_STALE=1
+        return 0
+      fi
+      return 1
+      ;;
   esac
   # p50Ms rounded up to whole seconds; null (no runs) stays empty.
   p50="$(printf '%s' "$body" | sed -n 's/.*"p50Ms":\([0-9][0-9]*\).*/\1/p' | head -1)"
@@ -1092,18 +1129,93 @@ admit_budget_init() {
   fi
   ADMIT_JOB_TIMEOUT_S="$t"
   ADMIT_BUDGET_RUN_S="$run"
-  b=$((t - run - ADMIT_BUDGET_SLACK))
+  # Less what the job had used before the hold began (ADMIT_JOB_AGE_S, set by
+  # job-started.sh), so the budget is the wait it can still afford.
+  b=$((t - run - ADMIT_BUDGET_SLACK - ${ADMIT_JOB_AGE_S:-0}))
   [ "$b" -ge "$ADMIT_BUDGET_MIN" ] && ADMIT_BUDGET_S="$b"
   return 0
 }
 
-# Jobs running now that the budget let in over the limits. Callers hold the
-# mutex, after admit_live_slots has reaped the dead slots.
+# Jobs running past the limits on their timeout budget now, as this job's
+# limits see it: the slots marked over=budget, but never more than the job's
+# lane (or the host) is over its limit at this moment. $1 = the live slot
+# count; callers hold the mutex, after admit_decide has counted the lanes.
+# A slot keeps its mark for the whole run, and once the jobs it went in beside
+# have finished it is inside the limit. Counting the marks alone held agents'
+# two `python` jobs on forge 2026-12-12 (run 48988873973) 200 s past their
+# budget: homelake's web, let in on its budget at 17:20, was still counted at
+# 18:27 with the heavy lane one job over its limit, not two, and
+# timeout-minutes ended both jobs seconds after they went in.
 admit_budget_over_count() {
-  local n
+  local busy="${1:-0}" n excess over
   n="$(grep -l '^over=budget$' "$ADMIT_SLOTS"/* 2>/dev/null | wc -l | tr -d ' ')"
   case "$n" in '' | *[!0-9]*) n=0 ;; esac
+  case "$busy" in '' | *[!0-9]*) busy=0 ;; esac
+  if [ "$ADMIT_LANES" = enforce ]; then
+    if [ "$ADMIT_LANE" = light ]; then
+      excess=$((${ADMIT_LIGHT_BUSY:-0} - ADMIT_LIGHT_MAX))
+    else
+      excess=$((${ADMIT_HEAVY_BUSY:-0} - ADMIT_HEAVY_MAX))
+    fi
+    over=$((busy - ADMIT_TOTAL_MAX))
+    [ "$over" -gt "$excess" ] && excess="$over"
+  else
+    excess=$((busy - ADMIT_MAX))
+  fi
+  [ "$excess" -lt 0 ] && excess=0
+  [ "$n" -gt "$excess" ] && n="$excess"
   printf '%s' "$n"
+}
+
+# While a held job has no answer from the daemon at all (its lane is the
+# fallback, or the budget has no timeout to start from), it asks again every
+# ADMIT_CLASS_RETRY seconds; $1 = how long it has waited. With an answer it
+# sets the budget, and a job the fallback put in the heavy lane that the
+# answer says is light moves to the light lane: returns 0 then, and the
+# caller leaves its line so it joins the light one.
+ADMIT_DAEMON_RETRY_AT=""
+admit_daemon_retry() {
+  local waited="${1:-0}"
+  if [ "$ADMIT_LANE_SOURCE" != fallback ]; then
+    [ "$ADMIT_BUDGET" != off ] && [ -z "$ADMIT_JOB_TIMEOUT_S" ] && [ -z "$ADMIT_DAEMON_CLASS" ] || return 1
+  fi
+  if [ -n "$ADMIT_DAEMON_RETRY_AT" ] && [ $((waited - ADMIT_DAEMON_RETRY_AT)) -lt "$ADMIT_CLASS_RETRY" ]; then
+    return 1
+  fi
+  ADMIT_DAEMON_RETRY_AT="$waited"
+  [ -n "$ADMIT_DAEMON_CLASS" ] || admit_daemon_class || return 1
+  [ -n "$ADMIT_JOB_TIMEOUT_S" ] || admit_budget_init
+  [ "$ADMIT_LANE_SOURCE" = fallback ] || return 1
+  admit_lane_from_daemon
+  [ "$ADMIT_LANE" = light ] || return 1
+  # Out of the heavy line: no expected run in its name, no order fields.
+  ADMIT_ORDER_CLASSIFIED=0
+  ADMIT_EXPECTED_S=""
+  return 0
+}
+
+# How long the job had already run when this hook started, in seconds: the
+# age of its Runner.Worker ($1, the pid), whose job's timeout-minutes started
+# with it. 0 when there is no worker to ask. "Set up job" and the hooks before
+# this one count against the timeout as the hold does.
+admit_job_age() {
+  local pid="${1:-}" et d=0 h=0 m=0 sec=0 rest
+  case "$pid" in '' | *[!0-9]*) printf '0'; return 0 ;; esac
+  et="$(ps -o etime= -p "$pid" 2>/dev/null | tr -d ' ')"
+  # [[dd-]hh:]mm:ss
+  case "$et" in
+    *-*) d="${et%%-*}"; rest="${et#*-}" ;;
+    *) rest="$et" ;;
+  esac
+  case "$rest" in
+    *:*:*) h="${rest%%:*}"; rest="${rest#*:}" ;;
+  esac
+  case "$rest" in
+    *:*) m="${rest%%:*}"; sec="${rest#*:}" ;;
+    *) printf '0'; return 0 ;;
+  esac
+  case "$d$h$m$sec" in '' | *[!0-9]*) printf '0'; return 0 ;; esac
+  printf '%s' $((10#$d * 86400 + 10#$h * 3600 + 10#$m * 60 + 10#$sec))
 }
 
 # What would still hold a job whose budget is spent: the disk floors and the
@@ -1185,10 +1297,21 @@ admit_classify_lane() {
     return 0
   fi
   admit_daemon_class || true
-  cls="$ADMIT_DAEMON_CLASS"
-  case "$cls" in
-    light) ADMIT_LANE=light ; ADMIT_LANE_SOURCE=history ;;
-    heavy) ADMIT_LANE=heavy ; ADMIT_LANE_SOURCE=history ;;
+  admit_lane_from_daemon
+  return 0
+}
+
+# The lane the daemon's answer (ADMIT_DAEMON_CLASS) gives: `history`, or
+# `stale` for a cached answer read because the daemon did not answer (the lane
+# is the same; the source says the daemon was not there), `unknown` for a job
+# with too few runs, `fallback` for no answer at all. Anything it cannot place
+# is heavy (see admit_classify).
+admit_lane_from_daemon() {
+  local src=history
+  [ "$ADMIT_DAEMON_STALE" = 1 ] && src=stale
+  case "$ADMIT_DAEMON_CLASS" in
+    light) ADMIT_LANE=light ; ADMIT_LANE_SOURCE="$src" ;;
+    heavy) ADMIT_LANE=heavy ; ADMIT_LANE_SOURCE="$src" ;;
     unknown) ADMIT_LANE=heavy ; ADMIT_LANE_SOURCE=unknown ;;
     *) ADMIT_LANE=heavy ; ADMIT_LANE_SOURCE=fallback ;;
   esac
