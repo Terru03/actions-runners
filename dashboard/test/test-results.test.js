@@ -122,6 +122,22 @@ describe('ingestTestOutcomes', () => {
     assert.equal(count(db), 3);
   });
 
+  // forge 2026-12-13: one homelake web run spools 2,000-2,900 records, and one
+  // transaction for all of them held fleetd's event loop over a second.
+  test('a big spool goes in chunks, letting the event loop run between them', async () => {
+    const lines = Array.from({ length: 1000 }, (_, i) => line({ title: `t${i}` }));
+    const { db, spool } = fresh(lines);
+    let ticks = 0;
+    let stop = false;
+    const spin = () => { if (stop) return; ticks++; setImmediate(spin); };
+    setImmediate(spin);
+    assert.equal(await ingestTestOutcomes(db, spool, { chunk: 100 }), 1000);
+    stop = true;
+    assert.equal(count(db), 1000);
+    assert.ok(ticks >= 9, `the loop ran between chunks (${ticks} turns)`);
+    assert.equal(await ingestTestOutcomes(db, spool, { chunk: 100 }), 0, 'the cursor is at the end');
+  });
+
   test('an empty spool is a no-op', async () => {
     const { db, spool } = fresh();
     writeFileSync(spool, '');

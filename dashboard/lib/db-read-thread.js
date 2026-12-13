@@ -8,6 +8,7 @@ import { buildDurationBaselines } from './long-running.js';
 import { concurrencyByRepo, queueEffect } from './sizing.js';
 import { buildJobTable, writeJobTable } from './job-table.js';
 import { parseYaml } from './yaml.js';
+import { scoreWindow } from './forecast-score.js';
 
 // Each task takes the connection and plain, cloneable arguments, and returns a
 // cloneable answer (Maps are fine: postMessage copies them).
@@ -20,6 +21,8 @@ const TASKS = {
     concurrency: concurrencyByRepo(db, { days }),
     effect: queueEffect(db, splits),
   }),
+  // The shadow forecast's score for one hour (fleetd scoreForecasts).
+  forecastScore: (db, window) => scoreWindow(db, window),
   // Every job's admission answer, written for the job hooks to read
   // (lib/job-table.js). Writes here too, so the rows never cross threads.
   jobTable: (db, { path, shortJobS, now }) => {

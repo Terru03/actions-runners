@@ -81,7 +81,7 @@ import {
   buildFleetRunners, buildHostList, anyHostHasCapacity,
 } from './lib/fleet.js';
 import {
-  buildBaseline, forecastDemand, extractSchedules, evaluatePrediction, evaluateGate,
+  buildBaseline, forecastDemand, extractSchedules, evaluateGate,
 } from './lib/forecast.js';
 import { planPrewarm } from './lib/prewarm.js';
 import { createAdmission } from './lib/admission.js';
@@ -244,12 +244,16 @@ const fastGuard = new TickGuard({
 // The newest request path, for the loop-lag warning: a block that a request
 // handler caused is named by the request that started it.
 let lastRequestPath = null;
+// The slow loop's current step, for the stall warning: blocks between fast
+// ticks named only "last request ..." (forge 2026-12-13) were the slow loop's.
+let slowStage = null;
 const loopLag = createLoopLagWatch({
   warn,
   context: () => {
     const stageNow = fastGuard.current?.progress?.stage;
     return [
       stageNow ? `fast tick in "${stageNow}"` : null,
+      slowStage ? `slow tick in "${slowStage}"` : null,
       lastRequestPath ? `last request ${lastRequestPath}` : null,
     ].filter(Boolean).join('; ') || null;
   },
@@ -1489,7 +1493,7 @@ function versionReport(runner) {
 // is fully known. Scoring the current hour would compare a prediction against a
 // window still filling up and record a miss for every burst that had not
 // happened yet.
-function scoreForecasts() {
+async function scoreForecasts() {
   const HOUR = 3600_000;
   const now = Date.now();
   const windowStart = Math.floor(now / HOUR) * HOUR - HOUR;
@@ -1501,39 +1505,27 @@ function scoreForecasts() {
   ).get(windowStart);
   if ((existing?.n ?? 0) > 0) return;
 
-  // Rebuild the baseline from history that ENDS before the window being scored.
-  // Including the window itself would let the prediction see the answer, which
-  // is how a model gets a perfect score and no predictive value.
-  const since = new Date(windowStart - 60 * 86400000).toISOString();
-  const history = db.prepare(`
-    SELECT id, repo, started_at, queued_ms, duration_ms FROM jobs
-    WHERE started_at >= ? AND started_at < ? AND duration_ms IS NOT NULL`)
-    .all(since, new Date(windowStart).toISOString());
-  if (!history.length) return;
-
-  const baseline = buildBaseline(history, { now: windowStart });
-  const schedules = extractSchedules(stmt.workflowFiles.all());
-  const predictions = forecastDemand({
-    baseline, schedules, hoursAhead: 1, now: windowStart,
-  });
-  if (!predictions.length) return;
-
-  const actual = db.prepare(`
-    SELECT id, repo, started_at, queued_ms, duration_ms FROM jobs
-    WHERE started_at >= ? AND started_at < ?`)
-    .all(new Date(windowStart - HOUR).toISOString(), new Date(windowEnd + HOUR).toISOString());
+  // The 60-day read, the baseline and the comparison run on the read worker
+  // (lib/forecast-score.js): on the event loop they held every request for up
+  // to 630 ms at load 25-40, more under heavier load.
+  const rows = await dbReadWorker.run('forecastScore', { windowStart, windowEnd });
+  if (!rows.length) return;
+  // Scored while the worker ran? Another slow tick got there first.
+  if ((db.prepare('SELECT COUNT(*) AS n FROM forecast_evals WHERE window_start = ?').get(windowStart)?.n ?? 0) > 0) return;
 
   const insert = db.prepare(`
     INSERT INTO forecast_evals
       (ts, window_start, window_end, repo, predicted_peak, actual_peak, false_positive, model_version)
     VALUES (?,?,?,?,?,?,?,?)`);
-
-  for (const prediction of predictions) {
-    for (const repoPred of prediction.repos) {
-      const ev = evaluatePrediction({ prediction, actualJobs: actual, repo: repoPred.repo });
-      insert.run(now, windowStart, windowEnd, repoPred.repo,
-        ev.predictedPeak, ev.actualPeak, ev.falsePositive, 'weekday-hour-v1');
+  db.exec('BEGIN');
+  try {
+    for (const [repo, predictedPeak, actualPeak, falsePositive] of rows) {
+      insert.run(now, windowStart, windowEnd, repo, predictedPeak, actualPeak, falsePositive, 'weekday-hour-v1');
     }
+    db.exec('COMMIT');
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch { /* already rolled back */ }
+    throw err;
   }
 }
 
@@ -3352,8 +3344,18 @@ function activeRefsFor(repo, defaultBranch) {
 }
 
 async function slowTick() {
+  try {
+    return await slowTickSteps();
+  } finally {
+    slowStage = null;
+  }
+}
+
+async function slowTickSteps() {
   const started = Date.now();
+  slowStage = 'posture';
   refreshPosture();
+  slowStage = 'roster';
   // The owner's non-archived repos as of this tick, or null when the roster
   // refresh failed. Workflow files for anything outside it are dropped below.
   let liveRepos = null;
@@ -3415,14 +3417,16 @@ async function slowTick() {
   // Shadow scoring. In its own try block because it is the least important thing
   // in this tick: losing an hour of forecast evaluation delays the gate, while a
   // throw here would cost the roster refresh above it.
+  slowStage = 'forecast score';
   try {
-    scoreForecasts();
+    await scoreForecasts();
   } catch (err) {
     warn('forecast scoring:', err.message);
   }
 
   // Workflow YAML for the lint screen. Every request is ETag'd, so a refresh
   // with nothing changed costs no rate limit at all.
+  slowStage = 'workflow files';
   try {
     let fetched = 0;
     let dropped = 0;
@@ -3514,6 +3518,7 @@ async function slowTick() {
     warn('workflow cache:', err.message);
   }
 
+  slowStage = 'runner dir sizes';
   try {
     const sizes = await dirSizes(dirsCache.map((d) => d.dir));
     for (const [dir, kb] of sizes) {
@@ -3526,6 +3531,7 @@ async function slowTick() {
 
   // Reading 29 small files is slow-loop work, and the answer only changes when
   // somebody runs scripts/install-hooks.sh.
+  slowStage = 'hook install check';
   try {
     admission.countInstalled(dirsCache);
   } catch (err) {
@@ -3537,7 +3543,9 @@ async function slowTick() {
   // The roster and the sizes only reach the UI through a snapshot, and the next
   // one is up to 45s away on an idle fleet. Rebuild now so a repo you created a
   // minute ago appears when the roster notices it, not a poll later.
+  slowStage = null;
   await fastTick().catch((e) => warn('post-slow fast tick:', e.message));
+  slowStage = 'billing';
 
   // Optional billing probe — called after fastTick so it does not hold up the
   // snapshot, and only if the operator has set a billing org/user.

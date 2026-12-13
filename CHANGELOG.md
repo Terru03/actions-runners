@@ -21,6 +21,17 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **fleetd's event loop, fourth pass: the stalls left after #173.** A
+  profile on forge at load 25-40 and the stall log since the 12-13 restart
+  named three: the test-outcome import inserted a whole Playwright run
+  (2,000-2,900 records from one homelake web job) in one transaction, held
+  1.1-1.2 s, and now goes in chunks of 400 with the loop let go between them;
+  the hourly forecast score read 60 days of jobs on the main thread (350-630
+  ms) and now runs on the read worker (`lib/forecast-score.js`), with only its
+  inserts left on the loop; and blocks between fast ticks named only the last
+  request, so the slow loop's steps now appear in the stall warning
+  (`slow tick in "<step>"`). Plan lab/2026-12-fleetd-stalls S3.
+
 - **A drained busy runner takes no new job and stops after its current one.**
   `drain-stop-when-idle.sh` waited for the worker to exit and then stopped the
   service, but with jobs queued the listener acquired the next one first: on

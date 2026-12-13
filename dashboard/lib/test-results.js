@@ -14,7 +14,15 @@ import { statSync } from 'node:fs';
 
 const SPOOL_CURSOR_KEY = 'test_outcomes_spool_cursor';
 
-export async function ingestTestOutcomes(db, spoolPath) {
+const yieldNow = () => new Promise((resolve) => setImmediate(resolve));
+
+/**
+ * @param {import('node:sqlite').DatabaseSync} db
+ * @param {string} spoolPath
+ * @param {object} [opts]
+ * @param {number} [opts.chunk] - records per transaction; the event loop is let go between chunks
+ */
+export async function ingestTestOutcomes(db, spoolPath, { chunk = 400 } = {}) {
   if (!spoolPath) return 0;
   let size = 0;
   try { size = statSync(spoolPath).size; } catch { return 0; }
@@ -39,6 +47,8 @@ export async function ingestTestOutcomes(db, spoolPath) {
   // A hook may be mid-append, so a line is only consumed once its terminating
   // newline has been seen. Without that check half a record would be parsed,
   // dropped, and never seen again because the cursor had already moved past it.
+  // Each complete line keeps the offset just past it, so a chunk can move the
+  // cursor exactly as far as it read.
   const pending = [];
   let offset = cursor;
   let consumed = cursor;
@@ -46,26 +56,33 @@ export async function ingestTestOutcomes(db, spoolPath) {
     offset += Buffer.byteLength(line, 'utf8') + 1; // +1 for the newline
     if (offset > size) break;                      // no newline yet — still being written
     consumed = offset;
-    if (line.trim()) pending.push(line);
+    pending.push([line, offset]);
   }
   if (consumed === cursor) return 0;
 
-  // node:sqlite's DatabaseSync has no transaction() helper, so the batch is
+  // node:sqlite's DatabaseSync has no transaction() helper, so each chunk is
   // bracketed explicitly. Grouping the inserts matters: this runs on the fast
   // loop, and one commit per record would fsync thousands of times per pass.
+  // Chunks, not one batch: one homelake web run spools 2,000-2,900 records, and
+  // inserting them in one go held fleetd's event loop 1.1-1.2 s on forge
+  // (2026-12-13), answering no request meanwhile. Requests get in between chunks.
   let ingested = 0;
-  db.exec('BEGIN');
-  try {
-    ingested = insertOutcomeLines(db, pending);
-    // Advances past every complete line read, not just the ones that inserted.
-    // A line that cannot be parsed now will not parse on the next pass either,
-    // and holding the cursor behind it would re-read the rest of the spool on
-    // every tick for the life of the process.
-    upsertCursor.run(SPOOL_CURSOR_KEY, String(consumed));
-    db.exec('COMMIT');
-  } catch (err) {
-    db.exec('ROLLBACK');
-    throw err;
+  for (let i = 0; i < pending.length; i += chunk) {
+    const part = pending.slice(i, i + chunk);
+    db.exec('BEGIN');
+    try {
+      ingested += insertOutcomeLines(db, part.map(([line]) => line));
+      // Advances past every complete line read, not just the ones that inserted.
+      // A line that cannot be parsed now will not parse on the next pass either,
+      // and holding the cursor behind it would re-read the rest of the spool on
+      // every tick for the life of the process.
+      upsertCursor.run(SPOOL_CURSOR_KEY, String(part[part.length - 1][1]));
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+    if (i + chunk < pending.length) await yieldNow();
   }
 
   return ingested;
