@@ -1923,6 +1923,62 @@ ok "let in on the budget it got later" "$(field "$R" over)/$(field "$R" budget_s
 kill "$LIVE" 2>/dev/null
 end_jobs
 
+# fleetd's job table (dashboard/lib/job-table.js), $1 seconds old, drawn at
+# short line $2, with the rows that follow on stdin (tab-separated).
+job_table() {
+  mkdir -p "$ROOT/.admission"
+  { printf '# ts=%s rows=0 short=%s\n' "$(( $(date +%s) - $1 ))" "$2"; cat; } > "$ROOT/.admission/job-class.tsv"
+}
+
+echo "== table: a fresh table answers, and fleetd is not asked =="
+silent_daemon 99
+printf 'acme_x-1__build__\tlight\t70\t3\t7\n' | job_table 10 90
+LIVE=$(fake_slot h-busy)
+start x-1
+R="$(row x-1 admitted)"
+ok "the light lane from the table" "$(field "$R" lane)/$(field "$R" lane_source)" "light/history"
+ok "fleetd not asked" "$(cat "$ROOT/curl-n" 2>/dev/null || echo 0)" "0"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
+echo "== table: the job's workflow row, else the row without one =="
+silent_daemon 99
+printf 'acme_h-1__build__\theavy\t2\t3\t3000\nacme_h-1__build__ci.yml\theavy\t2\t3\t7\n' | job_table 10 90
+LIVE=$(fake_slot h-busy)
+GITHUB_WORKFLOW_REF=acme/h-1/.github/workflows/ci.yml@refs/heads/main start h-1
+ok "budget from ci.yml's timeout (7 - 3 - 1)" "$(field "$(row h-1 timeout)" budget_s)" "3"
+kill "$LIVE" 2>/dev/null
+end_jobs
+silent_daemon 99
+printf 'acme_h-1__build__\theavy\t2\t3\t7\nacme_h-1__build__other.yml\theavy\t2\t3\t3000\n' | job_table 10 90
+LIVE=$(fake_slot h-busy)
+GITHUB_WORKFLOW_REF=acme/h-1/.github/workflows/ci.yml@refs/heads/main start h-1
+ok "no ci.yml row: the repo's answer" "$(field "$(row h-1 timeout)" budget_s)" "3"
+ok "fleetd not asked" "$(cat "$ROOT/curl-n" 2>/dev/null || echo 0)" "0"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
+echo "== table: one drawn at another light/heavy line is not used =="
+silent_daemon 0
+printf 'acme_x-1__build__\theavy\t70\t3\t7\n' | job_table 10 300
+LIVE=$(fake_slot h-busy)
+start x-1
+ok "fleetd's answer instead (light)" "$(field "$(row x-1 admitted)" lane)" "light"
+ok "fleetd asked" "$(cat "$ROOT/curl-n" 2>/dev/null || echo 0)" "1"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
+echo "== table: past its age it still stands in when fleetd is silent =="
+silent_daemon 99
+printf 'acme_x-1__build__\tlight\t70\t3\t7\n' | job_table 3600 90
+LIVE=$(fake_slot h-busy)
+start x-1
+R="$(row x-1 admitted)"
+ok "light, marked stale" "$(field "$R" lane)/$(field "$R" lane_source)" "light/stale"
+ok "fleetd asked first" "$(cat "$ROOT/curl-n")" "1"
+kill "$LIVE" 2>/dev/null
+end_jobs
+
 echo "== budget: time the job used before the hook counts against it =="
 budget_setup 9 3000
 echo "FLEET_ADMIT_JOB_AGE_MAX_S=600" >> "$ROOT/fleet.env"

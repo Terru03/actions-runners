@@ -179,6 +179,20 @@ asks the daemon at most once per `FLEET_ADMIT_CLASS_RETRY_S` (30 s), and a held
 job with no answer at all asks again at that interval: the answer sets its
 budget, and a `fallback` job the answer calls light moves to the light lane.
 
+**The job table: no call at all.** fleetd also writes every job's answer to
+`$FLEET_ROOT/.admission/job-class.tsv` every 5 minutes (`FLEET_ADMIT_CLASS_TABLE_S`),
+built on its read worker (`dashboard/lib/job-table.js`): one row per job id per
+workflow file, plus one without a workflow file, for every job in a cached
+default-branch workflow and every job the admission log released in 30 days.
+The hook reads its row before it asks: the row for its `GITHUB_WORKFLOW_REF`
+file, else the row without one, as the route answers. A table younger than
+`FLEET_ADMIT_CLASS_TABLE_MAX_AGE_S` (15 min) answers outright; an older one,
+up to `FLEET_ADMIT_CLASS_STALE_S`, stands in when fleetd is silent (`stale`). A
+table drawn at another `FLEET_ADMIT_SHORT_JOB_S` is not used. One file rather
+than a file per job, because the host's file watcher grows with file churn.
+Ultra's hooks reach forge's fleetd over a tunnel and have no table: they ask.
+`FLEET_ADMIT_CLASS_TABLE=off` stops the writer.
+
 A job one of those still holds logs `budget-spent` once, with the reason, and
 waits as before. So does nothing for a job whose timeout is unknown, or whose
 budget comes out under `FLEET_ADMIT_BUDGET_MIN_S` (60): its own runs fill its

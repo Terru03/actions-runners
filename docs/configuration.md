@@ -366,6 +366,9 @@ judge the host by the limits the hooks actually enforce. After changing any of t
 | `FLEET_ADMIT_CLASS_CACHE_S` | `300` | How long the hook reuses the daemon's answer for one repo and job. |
 | `FLEET_ADMIT_CLASS_STALE_S` | `604800` | When the daemon does not answer, a cached answer up to this old stands in (`lane_source: "stale"`). |
 | `FLEET_ADMIT_CLASS_RETRY_S` | `30` | After an unanswered call the hook waits this long before asking again; a held job with no answer asks again at this interval. |
+| `FLEET_ADMIT_CLASS_TABLE_MAX_AGE_S` | `900` | The hook takes its answer from fleetd's job table (`.admission/job-class.tsv`) without asking when the table is younger than this; older, it stands in only when fleetd is silent. |
+| `FLEET_ADMIT_CLASS_TABLE_S` | `300` | fleetd: how often it rewrites the job table (minimum 60). |
+| `FLEET_ADMIT_CLASS_TABLE` | on | fleetd: `off` stops writing the job table; the hook then asks `/api/job-class`. |
 | `FLEET_ADMIT_CLASS_URL` | `/api/job-class` beside `FLEET_ADMIT_STATUS_URL` | Where the hook asks a job's class. Empty, or an empty `FLEET_ADMIT_STATUS_URL`, skips it: unnamed jobs are then heavy. |
 
 ### Priority lane variables

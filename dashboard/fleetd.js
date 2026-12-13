@@ -261,6 +261,33 @@ const loopLag = createLoopLagWatch({
 const dbReadWorker = createDbReadWorker({ dbPath: CONFIG.db, warn: (m) => warn(m) });
 const baselineCache = createBaselineCache({ worker: dbReadWorker, warn: (m) => warn(m) });
 
+// Every job's lane and timeout budget, written where hooks/job-started.sh reads
+// them ($FLEET_ROOT/.admission/job-class.tsv, lib/job-table.js), so starting a
+// job never waits on this daemon's event loop. Built on the read worker every
+// FLEET_ADMIT_CLASS_TABLE_S (300 s; the hook trusts the file for 900).
+// FLEET_ADMIT_CLASS_TABLE=off stops it; the hook then asks /api/job-class.
+const JOB_TABLE_PATH = join(CONFIG.root, '.admission', 'job-class.tsv');
+const JOB_TABLE_MS = Math.max(60, Number(process.env.FLEET_ADMIT_CLASS_TABLE_S) || 300) * 1000;
+let jobTableRun = null;
+function refreshJobTable() {
+  if (process.env.FLEET_ADMIT_CLASS_TABLE === 'off') return Promise.resolve();
+  if (jobTableRun) return jobTableRun;
+  const started = Date.now();
+  jobTableRun = dbReadWorker.run('jobTable', {
+    path: JOB_TABLE_PATH,
+    shortJobS: admissionSettings({ root: CONFIG.root }).shortJobS,
+    now: started,
+  })
+    .then(({ rows }) => {
+      if (!jobTableWritten) log(`job table: ${rows} rows in ${Date.now() - started} ms -> ${JOB_TABLE_PATH}`);
+      jobTableWritten = true;
+    })
+    .catch((err) => warn('job table:', err.message))
+    .finally(() => { jobTableRun = null; });
+  return jobTableRun;
+}
+let jobTableWritten = false;
+
 // Lets requests that arrived during a long tick in between its stages, so the
 // longest a request waits is the longest single stage, not the whole tick.
 const yieldToRequests = () => new Promise((resolve) => setImmediate(resolve));
@@ -5087,6 +5114,9 @@ async function main() {
   scheduleFast();
   scheduleSlow();
   scheduleAutoscale();
+
+  refreshJobTable();
+  setInterval(() => { refreshJobTable(); }, JOB_TABLE_MS).unref();
 
   if (CONFIG.databaseUrl) {
     pollSelfCommands().catch((e) => warn('self command poll:', e.message));

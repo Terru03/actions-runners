@@ -1,6 +1,6 @@
 import { test, describe, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { openDb } from '../lib/db.js';
@@ -63,5 +63,18 @@ describe('createDbReadWorker', () => {
     await w.run('sizing', { days: 1, splits: [] });
     await w.close();
     assert.ok((await w.run('sizing', { days: 1, splits: [] })).concurrency);
+  });
+
+  test('jobTable: writes the hooks\' table from the workflow cache and the admission log', async () => {
+    db.prepare(`INSERT INTO workflow_files (repo, path, ref, name, content, is_default, fetched_at)
+      VALUES ('o/a', '.github/workflows/ci.yml', 'main', 'ci', ?, 1, ?)`)
+      .run('on: push\njobs:\n  build:\n    timeout-minutes: 9\n    runs-on: self-hosted\n', Date.now());
+    const w = make();
+    const path = join(dir, '.admission', 'job-class.tsv');
+    const got = await w.run('jobTable', { path, shortJobS: 90, now: Date.now() });
+    assert.equal(got.rows, 2);
+    const text = readFileSync(path, 'utf8');
+    assert.match(text, /^# ts=\d+ rows=2 short=90\n/);
+    assert.match(text, /\no_a__build__ci\.yml\t\w+\t\d*\t\d*\t540\n/);
   });
 });

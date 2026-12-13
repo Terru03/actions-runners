@@ -21,6 +21,16 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **Job hooks read the job table instead of asking fleetd.** fleetd writes
+  every job's class, p50, p90 and timeout to `.admission/job-class.tsv` every
+  5 minutes from its read worker, and `job-started.sh` reads its row before it
+  calls `/api/job-class`, so starting a job no longer waits on fleetd's event
+  loop (316 of 2,147 holds on forge over 12-05..12 got no answer). The call
+  stays for jobs the table does not hold; an old table stands in when fleetd
+  is silent. New settings `FLEET_ADMIT_CLASS_TABLE_MAX_AGE_S`,
+  `FLEET_ADMIT_CLASS_TABLE_S`, `FLEET_ADMIT_CLASS_TABLE` (plan
+  lab/2026-12-fleetd-stalls S2).
+
 - **fleetd's event loop, third pass: priority and the workflow lint.** With
   #172 live, forge's stalls fell from 20-40 s to 1-3 s, and a profile at load
   87-104 on 18 cores showed why the rest remained: each 1 ms profiler sample

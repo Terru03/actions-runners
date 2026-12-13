@@ -221,6 +221,12 @@ ADMIT_CLASS_STALE="$(admit_int "${FLEET_ADMIT_CLASS_STALE_S:-}" 604800)"
 # How often a held job asks again while it has no answer at all.
 ADMIT_CLASS_RETRY="$(admit_int "${FLEET_ADMIT_CLASS_RETRY_S:-}" 30)"
 [ "$ADMIT_CLASS_RETRY" -lt 1 ] && ADMIT_CLASS_RETRY=1
+# Every job's answer in one file that fleetd writes every 5 minutes
+# (dashboard/lib/job-table.js), read before asking: starting a job then does
+# not wait on fleetd's event loop at all. Trusted as fresh for this long; past
+# it, and up to FLEET_ADMIT_CLASS_STALE_S, it stands in when fleetd is silent.
+ADMIT_CLASS_TABLE="$ADMIT_STATE/job-class.tsv"
+ADMIT_CLASS_TABLE_TTL="$(admit_int "${FLEET_ADMIT_CLASS_TABLE_MAX_AGE_S:-}" 900)"
 # The budget leaves out what the job used before the hook ran, its
 # Runner.Worker's age (admit_job_age). A worker older than this is not taken
 # for the job's own: 0 turns it off.
@@ -1027,23 +1033,62 @@ admit_daemon_cache_read() {
   return 0
 }
 
+# Reads this job's row from fleetd's job table into ADMIT_DAEMON_*, when the
+# table is younger than $1 seconds and was drawn at this host's light/heavy
+# line. The row for the job's workflow file, else the row without one (as the
+# route answers). Keys are the cache key ($2) and the key without a workflow
+# file ($3), lowercased. Non-zero otherwise.
+admit_daemon_table_read() {
+  local max_age="$1" key nowf head ts short row cls p50 p90 timeout
+  key="$(printf '%s' "$2" | tr 'A-Z' 'a-z')"
+  nowf="$(printf '%s' "$3" | tr 'A-Z' 'a-z')"
+  [ -f "$ADMIT_CLASS_TABLE" ] || return 1
+  IFS= read -r head < "$ADMIT_CLASS_TABLE" 2>/dev/null || return 1
+  ts="$(printf '%s' "$head" | sed -n 's/^# ts=\([0-9][0-9]*\).*/\1/p')"
+  case "$ts" in '' | *[!0-9]*) return 1 ;; esac
+  [ $(($(admit_now) - ts)) -lt "$max_age" ] || return 1
+  short="$(printf '%s' "$head" | sed -n 's/.* short=\([0-9][0-9]*\).*/\1/p')"
+  [ -z "$short" ] || [ "$short" = "$ADMIT_SHORT_JOB_S" ] || return 1
+  # `|` between fields: `read` with a tab IFS would merge empty fields.
+  row="$(awk -F '\t' -v k="$key" -v k0="$nowf" '
+    $1 == k { printf "%s|%s|%s|%s\n", $2, $3, $4, $5; found = 1; exit }
+    $1 == k0 && alt == "" { alt = $2 "|" $3 "|" $4 "|" $5 }
+    END { if (!found && alt != "") print alt }' "$ADMIT_CLASS_TABLE" 2>/dev/null)"
+  [ -n "$row" ] || return 1
+  IFS='|' read -r cls p50 p90 timeout <<< "$row"
+  case "$cls" in light | heavy | unknown) ;; *) return 1 ;; esac
+  ADMIT_DAEMON_CLASS="$cls"
+  case "$p50" in '' | *[!0-9]*) ;; *) ADMIT_DAEMON_P50_S="$p50" ;; esac
+  case "$p90" in '' | *[!0-9]*) ;; *) ADMIT_DAEMON_P90_S="$p90" ;; esac
+  case "$timeout" in '' | *[!0-9]*) ;; *) ADMIT_DAEMON_TIMEOUT_S="$timeout" ;; esac
+  return 0
+}
+
 admit_daemon_class() {
-  local repo="${GITHUB_REPOSITORY:-}" job="${GITHUB_JOB:-}" key file now cls p50 p90 timeout body tmp wf
+  local repo="${GITHUB_REPOSITORY:-}" job="${GITHUB_JOB:-}" key nowf file now cls p50 p90 timeout body tmp wf
   ADMIT_DAEMON_CLASS=""
   ADMIT_DAEMON_P50_S=""
   ADMIT_DAEMON_TIMEOUT_S=""
   ADMIT_DAEMON_P90_S=""
   ADMIT_DAEMON_STALE=0
   [ -n "$repo" ] && [ -n "$job" ] || return 1
-  [ -n "$ADMIT_CLASS_URL" ] && command -v curl >/dev/null 2>&1 || return 1
   # The workflow the job runs under, so the daemon can tell two workflows'
   # jobs of one id apart for the timeout (part of the cache key for that).
   wf="${GITHUB_WORKFLOW_REF:-}"
   wf="${wf%%@*}"
   key="$(printf '%s__%s__%s' "$repo" "$job" "${wf##*/}" | tr -c 'A-Za-z0-9._-' '_')"
+  nowf="$(printf '%s__%s__' "$repo" "$job" | tr -c 'A-Za-z0-9._-' '_')"
   file="$ADMIT_CLASSES/$key"
   now="$(admit_now)"
   admit_daemon_cache_read "$file" "$ADMIT_CLASS_TTL" && return 0
+  admit_daemon_table_read "$ADMIT_CLASS_TABLE_TTL" "$key" "$nowf" && return 0
+  if [ -z "$ADMIT_CLASS_URL" ] || ! command -v curl >/dev/null 2>&1; then
+    if admit_daemon_table_read "$ADMIT_CLASS_STALE" "$key" "$nowf"; then
+      ADMIT_DAEMON_STALE=1
+      return 0
+    fi
+    return 1
+  fi
   # No answer: an older cached one, or nothing.
   body=""
   if [ -z "$ADMIT_DAEMON_FAILED_AT" ] || [ $((now - ADMIT_DAEMON_FAILED_AT)) -ge "$ADMIT_CLASS_RETRY" ]; then
@@ -1057,7 +1102,10 @@ admit_daemon_class() {
   case "$cls" in
     light | heavy | unknown) ADMIT_DAEMON_FAILED_AT="" ;;
     *)
-      if admit_daemon_cache_read "$file" "$ADMIT_CLASS_STALE"; then
+      # The table first: fleetd rewrites it every 5 minutes, so it is
+      # usually newer than this job's own cached answer.
+      if admit_daemon_table_read "$ADMIT_CLASS_STALE" "$key" "$nowf" \
+        || admit_daemon_cache_read "$file" "$ADMIT_CLASS_STALE"; then
         ADMIT_DAEMON_STALE=1
         return 0
       fi
