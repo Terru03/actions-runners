@@ -2003,6 +2003,23 @@ ok "the budget leaves out the 2 s already used (9 - 3 - 1 - 2)" \
 kill "$LIVE" 2>/dev/null
 end_jobs
 
+echo "== drain: the stop it starts outlives the job's orphan sweep =="
+# drain-stop-when-idle.sh may hold the runner's listener frozen; if the
+# runner's end-of-job sweep SIGKILLed it for carrying the job's
+# RUNNER_TRACKING_ID, nothing would let the listener go.
+setup off
+mkdir -p "$ROOT/scripts" "$ROOT/r-drain/_work/acme/acme"
+touch "$ROOT/r-drain/.drain-stop"
+cat > "$ROOT/scripts/drain-stop-when-idle.sh" <<'EOF'
+#!/usr/bin/env bash
+printf '%s|%s\n' "${RUNNER_TRACKING_ID-unset}" "$1" > "$(dirname "$0")/drain-started"
+EOF
+chmod +x "$ROOT/scripts/drain-stop-when-idle.sh"
+RUNNER_TRACKING_ID=job-7 RUNNER_WORKSPACE="$ROOT/r-drain/_work/acme" complete r-drain >/dev/null 2>&1
+wait_for "|$ROOT/r-drain" "cat '$ROOT/scripts/drain-started' 2>/dev/null" 10
+ok "started for the runner's directory, with no tracking id" \
+  "$(cat "$ROOT/scripts/drain-started" 2>/dev/null)" "|$ROOT/r-drain"
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

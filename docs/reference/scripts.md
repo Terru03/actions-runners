@@ -687,7 +687,7 @@ scripts/drain-runner.sh <dir-name> --resume   # clear the marker and start the s
 | *(none)* | Print the drain state and change nothing. |
 | `--drain` | Idle: write a `drained` marker and stop the service. Busy: write a `draining` marker plus a `.drain-stop` flag, and let the completion hook stop it after the job. |
 | `--stop` | Write a `drained` marker and stop the service now, busy or not. |
-| `--resume` | Remove both markers and start the service. |
+| `--resume` | Remove both markers, let go a listener a drain holds frozen, and start the service. |
 | `-h`, `--help` | Print the usage header. |
 
 Not dry-run by default, unlike the destructive scripts: every state it writes is
@@ -718,6 +718,13 @@ for a job accepted in the last two minutes and not finished, and the service is
 stopped only if there is none. Otherwise the runner keeps its `.drain-stop` flag
 and stops after that job. The listener is let go again in every case.
 
+Every freeze takes a lock first (`.drain-freeze.lock` in the runner's
+directory), because `drain-stop-when-idle.sh` may be holding the listener frozen
+through the end of a job, and a thaw from here in the middle of that would hand
+it the next job. A runner whose lock is held counts as busy. A lock whose holder
+has died is taken over, and the listener thawed, since a holder killed outright
+never let it go.
+
 ### `scripts/drain-stop-when-idle.sh`
 
 Stops a runner's service once it is no longer executing a job.
@@ -747,11 +754,37 @@ force-cancelled (fixed 2026-10-13; see `cockpit why`'s
 ignores SIGTERM around the stop, since unloading the LaunchAgent signals the
 runner's whole process group, this script included.
 
+**It holds the listener so the runner takes no next job.** Waiting for the
+worker to exit and then stopping lost the race whenever jobs were queued: the
+worker reports its own result just before it exits, GitHub hands the runner its
+next job in the same second, and the listener had acquired it before any poll
+saw the worker gone. On forge on 2026-12-13 a drained runner logged
+"Job … completed" at 18:07:16Z and "Running job" for the next at 18:07:18Z,
+after every job for 70 minutes, and `host-drain.sh --off` never finished. So,
+started by the hook while the worker is still alive (when GitHub still counts the
+runner busy and cannot have offered it anything), it freezes the listener with
+`SIGSTOP`, waits for the worker to exit, and sends the stop with the listener
+still frozen, so it wakes only to exit. The worker needs nothing from the
+listener to finish: on the broker flow it reports the job itself, and the
+listener's own report after the worker exits is skipped for those jobs. A job
+GitHub offered in between was never acknowledged, and goes to another runner.
+
+The hold is taken only on a runner on the broker flow (`useV2Flow` in its
+`.runner`, or the broker listener in its newest `_diag` log); elsewhere the
+listener still reports the job after the worker exits, and the poll is all
+there is. It lasts at most `FLEET_DRAIN_FREEZE_MAX_S` (120) seconds, since a
+frozen listener renews no job lock; past that the listener is let go and the
+poll takes over, and the next job's own hook tries again. A `--resume` lets the
+listener go at once. The hook starts it with an empty `RUNNER_TRACKING_ID`, so
+the runner's end-of-job orphan sweep cannot SIGKILL it while it holds the
+listener.
+
 What it refuses to do:
 
 - **It will not stop a runner whose drain was cancelled.** The `.drain-stop`
-  flag is checked before the wait and again after it, so a `--resume` during the
-  wait wins.
+  flag is checked before the wait, during it and after the stop, so a
+  `--resume` at any point wins: one that lands while the stop is on its way
+  gets the service started again.
 - **It will not wait forever.** On reaching the timeout it exits, leaving the
   drain marker showing `draining` and the flag in place so the next completed
   job tries again. A wedged job is exactly the sort of thing someone is draining

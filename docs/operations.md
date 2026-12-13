@@ -99,7 +99,8 @@ scripts/drain-runner.sh project-ios-2 --resume   # put it back
 ```
 
 An **idle** runner stops immediately. A **busy** runner is marked `draining`
-and stops after its job, which requires the completion hook installed:
+and stops after its job, taking no new one even with jobs queued for it, which
+requires the completion hook installed:
 
 ```bash
 scripts/install-hooks.sh --apply

@@ -31,9 +31,10 @@
 # When this script adds a drain marker while the runner is BUSY, it also
 # writes a .drain-stop file as a flag for a completion hook. That hook is
 # configured by register.sh via ACTIONS_RUNNER_HOOK_JOB_COMPLETED: the hook
-# checks for .drain-stop and calls `./svc.sh stop` if it exists, which stops
-# the service cleanly after the in-flight job reports completion. This prevents
-# killing a job mid-run while still guaranteeing the runner stops.
+# checks for .drain-stop and starts scripts/drain-stop-when-idle.sh, which
+# holds the listener so it takes no next job and stops the service once the
+# in-flight job has reported completion. This prevents killing a job mid-run
+# while still guaranteeing the runner stops after it.
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -124,6 +125,13 @@ if [ "$MODE" = resume ]; then
   fi
   rm -f "$DRAIN_FILE" "$DRAIN_STOP_FILE"
   echo "==> drain marker removed"
+  # A draining runner's listener may be held frozen through the end of its job
+  # (drain-stop-when-idle.sh). The hold lets go within a second of the flag
+  # going, but a holder that was killed outright never will, and a runner that
+  # is resumed must be able to take its next job. Thawing a listener that is
+  # not frozen does nothing.
+  # shellcheck disable=SC2046  # a list of PIDs
+  kill -CONT $(runner_listeners "$DIR") 2>/dev/null
   cd "$DIR" && ./svc.sh start && echo "==> service started"
   echo "done: $NAME is resumed"
   exit 0
