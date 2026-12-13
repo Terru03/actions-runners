@@ -125,21 +125,10 @@ export function createAdmission({ db, logPath, warn = () => {}, hostId = null })
   const local = { local: hostId ?? '' };
 
   const stmt = {
-    // The newest event per runner. If that event is a hold, the runner is
-    // waiting right now — the one thing about this mechanism an operator needs
-    // live rather than after the fact, because an unexplained pause before a
-    // job's first step is otherwise invisible.
     repoLanesSince: db.prepare(`
       SELECT repo, lane, host_id, COUNT(*) AS n FROM admission_events_dedup
       WHERE event = 'admitted' AND ts >= ? AND lane IS NOT NULL
       GROUP BY repo, lane, host_id`),
-    latestPerRunner: db.prepare(`
-      SELECT runner, repo, run_id, event, ts, reason, busy, limit_n, host_id, lane, lanes,
-             lane_would_hold, lane_reason, waited_s, priority, pr
-      FROM admission_events
-      WHERE id IN (
-        SELECT MAX(id) FROM admission_events WHERE runner IS NOT NULL GROUP BY host_id, runner
-      )`),
     countsSince: db.prepare(`
       SELECT event, COUNT(*) AS n, SUM(COALESCE(waited_s, 0)) AS waited
       FROM admission_events_dedup WHERE ts >= ? GROUP BY event`),
@@ -170,12 +159,6 @@ export function createAdmission({ db, logPath, warn = () => {}, hostId = null })
     last: db.prepare(`
       SELECT ts, mode, limit_n FROM admission_events
       WHERE mode IS NOT NULL AND mode != '' AND ${LOCAL} ORDER BY id DESC LIMIT 1`),
-    lastByHost: db.prepare(`
-      SELECT host_id, ts, mode, limit_n FROM admission_events
-      WHERE id IN (
-        SELECT MAX(id) FROM admission_events
-        WHERE mode IS NOT NULL AND mode != '' AND host_id IS NOT NULL GROUP BY host_id
-      )`),
     // Separate query because only the hook that CLAIMS a slot resolves an owner;
     // job-completed.sh does not, so the newest row is usually a release with no
     // owner and reading the two from one row would always report none.
@@ -187,6 +170,76 @@ export function createAdmission({ db, logPath, warn = () => {}, hostId = null })
       INSERT INTO meta(key, value) VALUES('admission_log_offset', ?)
       ON CONFLICT(key) DO UPDATE SET value = excluded.value`),
   };
+
+  // The newest event per runner, and the newest line that carries a mode per
+  // host. If a runner's newest event is a hold, the runner is waiting right
+  // now — the one thing about this mechanism an operator needs live rather than
+  // after the fact, because an unexplained pause before a job's first step is
+  // otherwise invisible.
+  //
+  // Kept in memory and topped up with only the rows added since the last read
+  // (id > tail.lastId), not asked of the whole table each time. Both used to be
+  // a GROUP BY over every row: by 2026-12-12 forge held 519,000, which cost
+  // about 400 ms for the runners and 200 ms for the modes, three times per
+  // fast tick (this summary, the tiers' currentLanes, /api/admission), all on
+  // the event loop. Under the build box's daytime load and swap those scans
+  // stretched to the 20-40 s in which fleetd answered nothing, /api/health and
+  // the hooks' /api/job-class included. The table is append-only (no row is
+  // deleted; the one UPDATE above stamps host_id before this is first read),
+  // so a key's newest row can only be replaced by one with a higher id.
+  // GROUP BY puts NULL host_ids in one group, and so does the key here.
+  const LATEST_COLS = `id, runner, repo, run_id, event, ts, reason, busy, limit_n, host_id, lane, lanes,
+             lane_would_hold, lane_reason, waited_s, priority, pr, mode`;
+  const TAIL_BATCH = 5000;
+  const tailStmt = {
+    maxId: db.prepare('SELECT MAX(id) AS id FROM admission_events'),
+    seedRunners: db.prepare(`
+      SELECT ${LATEST_COLS} FROM admission_events
+      WHERE id IN (
+        SELECT MAX(id) FROM admission_events WHERE runner IS NOT NULL AND id <= ? GROUP BY host_id, runner
+      )`),
+    seedModes: db.prepare(`
+      SELECT ${LATEST_COLS} FROM admission_events
+      WHERE id IN (
+        SELECT MAX(id) FROM admission_events
+        WHERE mode IS NOT NULL AND mode != '' AND host_id IS NOT NULL AND id <= ? GROUP BY host_id
+      )`),
+    since: db.prepare(`SELECT ${LATEST_COLS} FROM admission_events WHERE id > ? ORDER BY id LIMIT ${TAIL_BATCH}`),
+  };
+  const tail = { lastId: null, perRunner: new Map(), modeByHost: new Map() };
+  const runnerKey = (r) => `${r.host_id ?? '\u0001'}\u0000${r.runner}`;
+  const hasMode = (r) => r.mode != null && r.mode !== '' && r.host_id != null;
+
+  function refreshTail() {
+    if (tail.lastId == null) {
+      // Once per process: the one full pass, bounded by the id read first so a
+      // row inserted between the two reads is picked up by the top-up below.
+      const max = tailStmt.maxId.get()?.id ?? 0;
+      for (const r of tailStmt.seedRunners.all(max)) tail.perRunner.set(runnerKey(r), r);
+      for (const r of tailStmt.seedModes.all(max)) tail.modeByHost.set(r.host_id, r);
+      tail.lastId = max;
+    }
+    for (;;) {
+      const rows = tailStmt.since.all(tail.lastId);
+      for (const r of rows) {
+        if (r.runner != null) tail.perRunner.set(runnerKey(r), r);
+        if (hasMode(r)) tail.modeByHost.set(r.host_id, r);
+        tail.lastId = r.id;
+      }
+      if (rows.length < TAIL_BATCH) break;
+    }
+  }
+
+  // Oldest first, as the GROUP BY returned them.
+  function latestPerRunner() {
+    refreshTail();
+    return [...tail.perRunner.values()].sort((a, b) => a.id - b.id);
+  }
+
+  function lastByHost() {
+    refreshTail();
+    return [...tail.modeByHost.values()].sort((a, b) => a.id - b.id);
+  }
 
   // Without this the dashboard cannot tell "installed but switched off" from
   // "never installed". Both look like an empty event log and they need
@@ -327,7 +380,7 @@ export function createAdmission({ db, logPath, warn = () => {}, hostId = null })
       }
       const last = stmt.last.get(local);
       // A stale hold (STALE_HOLD_MS) is left out of every count here.
-      const latest = stmt.latestPerRunner.all()
+      const latest = latestPerRunner()
         .filter((r) => !(WAITING_EVENTS.includes(r.event) && now - r.ts > STALE_HOLD_MS));
       const waiting = latest
         .filter((r) => WAITING_EVENTS.includes(r.event))
@@ -354,7 +407,7 @@ export function createAdmission({ db, logPath, warn = () => {}, hostId = null })
       // Mode and limit per host, newest decision each. A fleet where one host
       // enforces 2 and another 6 is not described by a single number.
       const byHost = {};
-      for (const row of stmt.lastByHost.all()) {
+      for (const row of lastByHost()) {
         byHost[row.host_id] = { mode: row.mode, limit: row.limit_n, lastDecisionAt: row.ts, waiting: 0 };
       }
       for (const w of waiting) {
@@ -389,7 +442,7 @@ export function createAdmission({ db, logPath, warn = () => {}, hostId = null })
      */
     currentLanes(host = hostId) {
       const out = new Map();
-      for (const r of stmt.latestPerRunner.all()) {
+      for (const r of latestPerRunner()) {
         if ((r.host_id ?? hostId) !== host || !r.lane) continue;
         if (!RUNNING_EVENTS.includes(r.event) && !WAITING_EVENTS.includes(r.event)) continue;
         out.set(r.runner, { lane: r.lane, run: r.run_id ?? null, waiting: WAITING_EVENTS.includes(r.event) });

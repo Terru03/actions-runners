@@ -21,6 +21,22 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **fleetd no longer stops answering for seconds at a time.** On forge it held
+  every request, `/api/health` and the hooks' `/api/job-class` included, for
+  20-40 s about once a minute, so 316 of 2,147 holds from 12-05 to 12-12 got no
+  lane or budget from it. A profile of the live daemon (2026-12-13) put it in
+  the fast tick, which ran about 2 s of synchronous SQLite on a quiet night,
+  stretched by the build box's daytime load and swap: the admission summary's
+  newest-row-per-runner GROUP BY over 519,000 rows (about 400 ms, three times
+  per tick) and newest mode per host (200 ms), the 45-day duration baselines
+  (150 ms of SQL and 550 ms of JavaScript), and two full-table sorts. Now the
+  admission store keeps the newest rows in memory and reads only rows added
+  since (summary plus two lane reads: 1.2-1.5 s down to 46 ms on a copy of
+  forge's database, same output), the baselines are built on a worker thread
+  every 10 minutes, `jobs(completed_at)` and `alerts(opened_at)` are indexed,
+  and the tick yields to waiting requests between stages. A held event loop of
+  a second or more is now a `WARN event loop blocked` line naming the tick's
+  stage, and `/api/health` reports the count as `loopLag`.
 - **A held job is let in within its timeout budget.** On forge 2026-12-12 agents'
   `python` jobs (run 48988873973, a 70 s job) lost three attempts to their
   30-minute `timeout-minutes`, two of them let in 200 s past a budget of 1572 s.

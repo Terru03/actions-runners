@@ -86,7 +86,8 @@ import {
 import { planPrewarm } from './lib/prewarm.js';
 import { createAdmission } from './lib/admission.js';
 import { ingestTestOutcomes, ingestShippedOutcomes } from './lib/test-results.js';
-import { annotateActiveFromDb } from './lib/long-running.js';
+import { annotateActiveRuns, createBaselineCache } from './lib/long-running.js';
+import { createLoopLagWatch } from './lib/loop-lag.js';
 import { renderPrometheusMetrics } from './lib/metrics.js';
 import { classifyAnnotations, classifyCancelled, heldSeconds, HOLD_BLAME_MIN_S, workPassedFromSteps, runFailureClass } from './lib/failures.js';
 import { HaCoordinator } from './lib/ha.js';
@@ -238,6 +239,29 @@ const fastGuard = new TickGuard({
   maxAbandoned: CONFIG.fastMaxAbandoned,
   warn,
 });
+
+// The newest request path, for the loop-lag warning: a block that a request
+// handler caused is named by the request that started it.
+let lastRequestPath = null;
+const loopLag = createLoopLagWatch({
+  warn,
+  context: () => {
+    const stageNow = fastGuard.current?.progress?.stage;
+    return [
+      stageNow ? `fast tick in "${stageNow}"` : null,
+      lastRequestPath ? `last request ${lastRequestPath}` : null,
+    ].filter(Boolean).join('; ') || null;
+  },
+});
+
+// Duration baselines for the long-running flag, built on a worker thread
+// (createBaselineCache in lib/long-running.js has the numbers that moved them
+// off the fast loop).
+const baselineCache = createBaselineCache({ dbPath: CONFIG.db, warn: (m) => warn(m) });
+
+// Lets requests that arrived during a long tick in between its stages, so the
+// longest a request waits is the longest single stage, not the whole tick.
+const yieldToRequests = () => new Promise((resolve) => setImmediate(resolve));
 
 const ha = new HaCoordinator({
   url: CONFIG.databaseUrl,
@@ -2387,12 +2411,14 @@ async function fastTick(progress = null) {
   // history) so the Runs view and alert engine agree on what "running long"
   // means. Sparse history abstains rather than guessing.
   try {
-    annotateActiveFromDb(db, active, { now: started });
+    annotateActiveRuns(active, baselineCache.get({ now: started }), { now: started });
   } catch (err) {
     warn('long-running:', err.message);
   }
 
+  await yieldToRequests();
   for (const r of allRuns) persistRun(r);
+  await yieldToRequests();
   // Before the failure pass, so a job that just settled as failed is classified
   // on this tick rather than ten minutes later.
   stage(progress, 'settle completed runs');
@@ -2400,6 +2426,7 @@ async function fastTick(progress = null) {
   stage(progress, 'classify recent failures');
   await classifyRecentFailures(allRuns).catch((err) => warn('fast failure classification:', err.message));
   recordTransitions(runners);
+  await yieldToRequests();
 
   if (started - lastSampleAt >= 60000) {
     lastSampleAt = started;
@@ -2585,6 +2612,10 @@ async function fastTick(progress = null) {
     warn('test outcomes ingest:', err.message);
   }
 
+  await yieldToRequests();
+  stage(progress, 'build snapshot');
+  // Once per tick: it reads the database, and the snapshot needs it twice.
+  const alertState = alerts ? alerts.snapshot() : { disabled: true, open: [], recent: [], channels: {} };
   snapshot = {
     ts: started,
     starting: false,
@@ -2632,7 +2663,7 @@ async function fastTick(progress = null) {
     // a job being HELD right now is the state an operator most needs to see —
     // an unexplained pause before a job's first step is otherwise invisible.
     admission: admission.summary(),
-    alertState: alerts ? alerts.snapshot() : { disabled: true, open: [], recent: [], channels: {} },
+    alertState,
     api: { ...gh.rate, backoffUntil: gh.backoffUntil || null },
     collector: {
       lastFast: started,
@@ -2659,7 +2690,7 @@ async function fastTick(progress = null) {
       // badge nobody trusts a second time; `dismissed` carries the rest so the
       // page can say where they went.
       alerts: alerts
-        ? { ...alerts.counts(), channels: alerts.snapshot().channels }
+        ? { ...alerts.counts(), channels: alertState.channels }
         : null,
     },
     // Queued-run labels and queue age, surfaced here so the Fleet tab can show
@@ -2727,6 +2758,7 @@ async function fastTick(progress = null) {
   } catch (err) {
     warn('verdict:', err.message);
   }
+  await yieldToRequests();
   try {
     stage(progress, 'standby tiers');
     snapshot.tiers = await runTiers(snapshot, runners, started);
@@ -2738,8 +2770,10 @@ async function fastTick(progress = null) {
     await ha.publishSnapshot(snapshot).catch((err) => warn('publish shared snapshot:', err.message));
   }
   publish();
+  await yieldToRequests();
 
   // Checks on their own clock, raised as alert rows (lib/alerts.js).
+  stage(progress, 'periodic alerts');
   snapshot.periodicAlerts = periodicAlerts(started);
 
   if (alerts) {
@@ -3569,6 +3603,7 @@ const server = http.createServer(async (req, res) => {
   // calls that a rebinding page cannot make without the token, and agents
   // address the coordinator by whatever name their fleet.env was given.
   const path = (req.url ?? '/').split('?')[0];
+  lastRequestPath = path;
   if (!path.startsWith('/api/host/')) {
     const hostCheck = await ensureHostAllowed(req);
     if (!hostCheck.ok) {
@@ -4757,6 +4792,9 @@ const server = http.createServer(async (req, res) => {
       servingOk: true,
       collectorOk: ha.isLeader ? !snapshot.starting && !stale && !fastStuck : null,
       fastLoop,
+      // Blocks of the event loop past a second since start, the worst and the
+      // newest with what was running (lib/loop-lag.js).
+      loopLag: loopLag.state(),
       role,
       replicaId: CONFIG.replicaId,
       leaderId: ha.leaderId ?? snapshot.control?.leaderId ?? null,
@@ -4921,6 +4959,9 @@ async function main() {
 
   await reportSelfToHa().catch((e) => warn('self heartbeat:', e.message));
   await syncHaHosts().catch((e) => warn('shared host restore:', e.message));
+  // The first tick's long-running flags need baselines; the build runs on its
+  // worker, so waiting for it here holds up no request.
+  await baselineCache.refresh().catch((e) => warn('first duration baselines:', e.message));
   if (ha.isLeader) {
     await fastTick().catch((e) => warn('first fast tick failed:', e.message));
     slowTick().catch((e) => warn('first slow tick failed:', e.message));
@@ -5040,6 +5081,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, async () => {
     log(`${sig} — closing`);
     saveGithubCache();
+    loopLag.stop();
+    try { await baselineCache.close(); } catch {}
     try { await ha.close(); } catch {}
     try { db.close(); } catch {}
     process.exit(0);

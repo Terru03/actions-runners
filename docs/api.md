@@ -578,6 +578,13 @@ response includes `role`, `replicaId`, `leaderId`, `leaderSince`, `servingOk`,
 and `collectorOk`. A standby may be healthy for reads while `collectorOk` is
 `null`, because only the leader collects.
 
+`loopLag` counts the times the event loop was held for a second or more since
+the daemon started (`stalls`), the worst (`worstMs`), and the newest with what
+was running (`lastMs`, `lastAt`, `lastContext`: the fast tick's stage and the
+newest request path). While the loop is held no request is answered, this one
+included, so a client timing out on fleetd should read it once fleetd answers
+again. Each stall is also a `WARN event loop blocked` line in the log.
+
 ### `GET /api/leader`
 
 Compact HA discovery response: whether HA is enabled, this replica's ID and

@@ -12,11 +12,14 @@ import {
   thresholdMs,
   resolveBaseline,
   longRunningAlertFindings,
+  createBaselineCache,
   DEFAULTS,
 } from '../lib/long-running.js';
+import { Worker } from 'node:worker_threads';
 
 const dirs = [];
 let db;
+let dbPath;
 
 function insertCompletedRun(id, repo, workflow, startedAt, durationMs) {
   db.prepare(`
@@ -38,7 +41,8 @@ function activeRun(id, repo, workflow, startedAt, status = 'in_progress') {
 beforeEach(() => {
   const dir = mkdtempSync(join(tmpdir(), 'long-running-'));
   dirs.push(dir);
-  db = openDb(join(dir, 'test.db'));
+  dbPath = join(dir, 'test.db');
+  db = openDb(dbPath);
 });
 
 after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -168,5 +172,78 @@ describe('longRunningAlertFindings', () => {
     assert.equal(findings[0].key, 'run:long-running:42');
     assert.equal(findings[0].rule, 'long-running-job');
     assert.match(findings[0].title, /web · CI running long/);
+  });
+});
+
+// The fast loop used to rebuild these synchronously on every tick, ~700 ms on
+// forge in which fleetd answered nothing. Now a worker builds them and the
+// tick reads the last result (lib/long-running.js createBaselineCache).
+describe('createBaselineCache', () => {
+  const caches = [];
+  after(async () => { for (const c of caches) await c.close(); });
+
+  // The real worker, counted.
+  function counted(dbPath, opts = {}) {
+    const builds = [];
+    const cache = createBaselineCache({
+      dbPath,
+      ...opts,
+      spawn: (path) => {
+        const w = new Worker(new URL('../lib/baselines-thread.js', import.meta.url), { workerData: { dbPath: path } });
+        const post = w.postMessage.bind(w);
+        w.postMessage = (msg) => { builds.push(msg); post(msg); };
+        return w;
+      },
+    });
+    caches.push(cache);
+    return { cache, builds };
+  }
+
+  test('builds on the worker what buildDurationBaselines builds, and get() never waits for it', async () => {
+    const since = new Date(Date.now() - 5 * 86400000).toISOString();
+    for (let i = 0; i < 6; i++) insertCompletedRun(700 + i, 'org/y', 'Build', since, 100000 * (i + 1));
+    const { cache, builds } = counted(dbPath, { ttlMs: 60_000 });
+
+    const now = Date.now();
+    const first = cache.get({ now });
+    assert.equal(first.byWorkflow.size, 0, 'nothing until the first build lands: flags nothing');
+    assert.equal(builds.length, 1, 'and that build has started');
+    const built = await cache.refresh({ now }); // joins the build in flight
+    assert.equal(builds.length, 1, 'joined, not a second build');
+
+    const direct = buildDurationBaselines(db, { now });
+    assert.deepEqual(built.byWorkflow, direct.byWorkflow);
+    assert.deepEqual(built.byRepo, direct.byRepo);
+    assert.deepEqual(built.fleet, direct.fleet);
+    assert.deepEqual(cache.get({ now: now + 1000 }).byWorkflow, direct.byWorkflow);
+    assert.equal(builds.length, 1, 'inside the TTL: no rebuild');
+
+    // Past the TTL: the old baselines are served while the new ones build.
+    insertCompletedRun(799, 'org/z', 'Deploy', since, 50000);
+    insertCompletedRun(798, 'org/z', 'Deploy', since, 50000);
+    insertCompletedRun(797, 'org/z', 'Deploy', since, 50000);
+    const stale = cache.get({ now: now + 61_000 });
+    assert.deepEqual(stale.byWorkflow, direct.byWorkflow);
+    assert.equal(builds.length, 2);
+    const fresh = await cache.refresh({ now: now + 61_000 });
+    assert.ok(fresh.byWorkflow.has('org/z\u0000Deploy'), 'the rebuild read the new rows');
+  });
+
+  test('a worker that cannot open the database is a warning, and an empty answer', async () => {
+    const warns = [];
+    const { cache } = counted(join(tmpdir(), 'no-such-dir-for-baselines', 'x.db'), { warn: (m) => warns.push(m) });
+    assert.equal(cache.get().byRepo.size, 0);
+    await assert.rejects(cache.refresh());
+    await new Promise((r) => setImmediate(r));
+    assert.ok(warns.some((w) => /duration baselines/.test(w)), warns.join('\n'));
+    assert.equal(cache.get().fleet.expectedMs, null);
+  });
+
+  test('the worker closes with the daemon', async () => {
+    const { cache } = counted(dbPath);
+    await cache.refresh();
+    await cache.close();
+    const again = await cache.refresh(); // a new worker after close
+    assert.equal(again.fleet.n, 0);
   });
 });

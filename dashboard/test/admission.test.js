@@ -349,3 +349,117 @@ describe('priority lane', () => {
     assert.deepEqual([rows.r2.priority, rows.r2.pr], [null, null]);
   });
 });
+
+// The newest row per runner and per host's mode is kept in memory and topped
+// up from the rows added since, rather than asked of the whole table on every
+// call: at 519,000 rows that GROUP BY held forge's event loop for 20-40 s under
+// load (lib/admission.js). These pin that the cache answers exactly as the
+// GROUP BY did, keeps up with new rows, and is not re-run once seeded.
+describe('newest row per runner, kept in memory', () => {
+  const GROUP_RUNNERS = `SELECT runner, event, host_id, lane, run_id FROM admission_events
+    WHERE id IN (SELECT MAX(id) FROM admission_events WHERE runner IS NOT NULL GROUP BY host_id, runner)
+    ORDER BY id`;
+  const GROUP_MODES = `SELECT host_id, ts, mode, limit_n FROM admission_events
+    WHERE id IN (SELECT MAX(id) FROM admission_events WHERE mode IS NOT NULL AND mode != ''
+      AND host_id IS NOT NULL GROUP BY host_id) ORDER BY id`;
+
+  // Counts every statement run through the store, by its SQL.
+  function counting(db) {
+    const runs = [];
+    const wrapped = Object.create(db);
+    wrapped.prepare = (sql) => {
+      const st = db.prepare(sql);
+      return {
+        all: (...a) => { runs.push(sql); return st.all(...a); },
+        get: (...a) => { runs.push(sql); return st.get(...a); },
+        run: (...a) => { runs.push(sql); return st.run(...a); },
+      };
+    };
+    return { db: wrapped, runs };
+  }
+
+  test('answers as the GROUP BY did, through new rows from this host and others', () => {
+    const { db, log } = fresh();
+    const admission = createAdmission({ db, logPath: log, warn: () => {}, hostId: 'here' });
+    const check = () => {
+      const expected = new Map(db.prepare(GROUP_RUNNERS).all()
+        .filter((r) => (r.host_id ?? 'here') === 'here' && r.lane)
+        .map((r) => [r.runner, r]));
+      const got = admission.currentLanes();
+      for (const [runner, r] of expected) {
+        if (['admitted', 'timeout', 'observed', 'would-hold', 'held', 'continued-hold', 'hold-reason', 'promoted',
+          'budget-spent'].includes(r.event)) {
+          assert.equal(got.get(runner)?.lane, r.lane, `${runner}'s lane`);
+          assert.equal(got.get(runner)?.run, r.run_id, `${runner}'s run`);
+        } else {
+          assert.equal(got.has(runner), false, `${runner} is idle`);
+        }
+      }
+      const byHost = admission.summary().byHost;
+      for (const r of db.prepare(GROUP_MODES).all()) {
+        assert.deepEqual([byHost[r.host_id].mode, byHost[r.host_id].limit], [r.mode, r.limit_n], `${r.host_id}'s mode`);
+      }
+      assert.deepEqual(Object.keys(byHost).sort(), db.prepare(GROUP_MODES).all().map((r) => r.host_id).sort());
+    };
+
+    admission.ingestLines([
+      line({ event: 'admitted', runner: 'r1', lane: 'heavy', run: '1' }),
+      line({ event: 'held', runner: 'r2', lane: 'light', run: '2' }),
+      line({ event: 'admitted', runner: 'r9', lane: 'heavy', run: '9', mode: 'observe', limit: 6 }),
+    ], 'here');
+    admission.ingestLines([line({ event: 'admitted', runner: 'r1', lane: 'light', run: '5', limit: 8 })], 'elsewhere');
+    check();
+
+    // After the first read: every one of these must show on the next.
+    admission.ingestLines([
+      line({ event: 'released', runner: 'r1', lane: 'heavy', run: '1', mode: '' }),
+      line({ event: 'admitted', runner: 'r2', lane: 'light', run: '2', limit: 4 }),
+      line({ event: 'held', runner: 'r3', lane: 'heavy', run: '3', limit: 4 }),
+    ], 'here');
+    check();
+    assert.equal(admission.currentLanes().has('r1'), false, 'released: idle');
+    assert.equal(admission.summary().byHost.here.limit, 4);
+
+    admission.ingestLines([line({ event: 'held', runner: 'r1', lane: 'heavy', run: '6', mode: 'enforce', limit: 2 })], 'elsewhere');
+    check();
+    assert.equal(admission.summary().byHost.elsewhere.limit, 2);
+    assert.deepEqual(admission.summary().waiting.map((w) => [w.host, w.runner]).sort(), [['elsewhere', 'r1'], ['here', 'r3']]);
+  });
+
+  test('a hold that arrives after the first summary is waiting on the next one', () => {
+    const { db, log, admission } = fresh();
+    writeFileSync(log, line({ event: 'admitted', runner: 'r1' }) + '\n');
+    admission.ingest();
+    assert.equal(admission.summary().waiting.length, 0);
+    appendFileSync(log, line({ event: 'held', runner: 'r2', reason: 'at the limit of 1' }) + '\n');
+    admission.ingest();
+    assert.deepEqual(admission.summary().waiting.map((w) => w.runner), ['r2']);
+    appendFileSync(log, line({ event: 'admitted', runner: 'r2' }) + '\n');
+    admission.ingest();
+    assert.deepEqual(admission.summary().waiting, [], 'and gone once it is let in');
+    assert.ok(db);
+  });
+
+  test('the whole-table GROUP BY runs once per process, not on every read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'admission-'));
+    dirs.push(dir);
+    const real = openDb(join(dir, 'test.db'));
+    const { db, runs } = counting(real);
+    const admission = createAdmission({ db, logPath: join(dir, 'none.ndjson'), warn: () => {}, hostId: 'here' });
+    const ins = (o) => admission.ingestLines([line(o)], 'here');
+    for (let i = 0; i < 50; i++) ins({ event: i % 2 ? 'released' : 'admitted', runner: `r${i % 7}`, lane: 'heavy' });
+
+    const grouped = () => runs.filter((s) => /GROUP BY host_id(, runner)?\s*\)/.test(s)).length;
+    admission.summary();
+    admission.currentLanes();
+    const seeded = grouped();
+    assert.equal(seeded, 2, 'one seed for the runners, one for the modes');
+    for (let i = 0; i < 20; i++) {
+      ins({ event: 'held', runner: `r${i}`, lane: 'light' });
+      admission.summary();
+      admission.currentLanes();
+    }
+    assert.equal(grouped(), seeded, 'later reads only read the rows added since');
+    assert.equal(admission.currentLanes().size, 20);
+  });
+});

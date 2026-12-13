@@ -8,6 +8,7 @@
 // Baselines degrade in steps when history is sparse: workflow → repo → fleet.
 // Without enough samples at any level, the run is left unflagged rather than
 // compared to a meaningless number.
+import { Worker } from 'node:worker_threads';
 
 export const DEFAULTS = {
   historyDays: 45,
@@ -69,17 +70,20 @@ export function buildDurationBaselines(db, opts = {}) {
     runs = db.prepare(`
       SELECT repo, workflow_name, duration_ms, conclusion
       FROM runs
-      WHERE status = 'completed'
+      WHERE +status = 'completed'
         AND conclusion IN ('success', 'failure', 'timed_out')
         AND run_started_at >= ?
         AND duration_ms IS NOT NULL
         AND duration_ms > 0`).all(since);
+    // The unary + keeps the planner off idx_runs_status above (nearly every row
+    // is completed) and the rowid range below (every real job has id > 0), so
+    // both read their date index instead of the whole table.
 
     jobs = db.prepare(`
       SELECT repo, name, duration_ms, conclusion, runner_name
       FROM jobs
       WHERE started_at >= ?
-        AND id > 0
+        AND +id > 0
         AND duration_ms IS NOT NULL
         AND duration_ms > 0
         AND runner_name IS NOT NULL`).all(since);
@@ -196,6 +200,111 @@ export function annotateActiveRuns(active, baselines, opts = {}) {
   }
 
   return active;
+}
+
+// How long a set of baselines is used before it is rebuilt. They are 95th
+// percentiles over 45 days of history, which a few minutes of new runs cannot
+// move in any way a long-running flag would notice.
+export const BASELINE_TTL_MS = 10 * 60 * 1000;
+
+const EMPTY_BASELINES = Object.freeze({
+  byWorkflow: new Map(),
+  byRepo: new Map(),
+  fleet: { expectedMs: null, n: 0, scope: 'fleet' },
+});
+
+const spawnBaselineWorker = (dbPath) =>
+  new Worker(new URL('./baselines-thread.js', import.meta.url), { workerData: { dbPath } });
+
+/**
+ * Duration baselines built on a worker thread, off the event loop, and reused
+ * for BASELINE_TTL_MS.
+ *
+ * The fast loop used to rebuild them on every tick, synchronously: on forge on
+ * 2026-12-12 that read 24,000 runs and 92,000 jobs and sorted them, about
+ * 150 ms of SQLite and 550 ms of JavaScript in which fleetd answered no
+ * request. A worker has its own connection (read-only; WAL lets it read while
+ * the main thread writes) and its own event loop, so however long the build
+ * takes on a loaded host, no request waits for it.
+ *
+ * get() never blocks: it returns the newest baselines it has (empty until the
+ * first build lands, which reads as "not enough history" and flags nothing)
+ * and starts a rebuild when they are older than the TTL.
+ *
+ * @param {object} opts
+ * @param {string} opts.dbPath - the database file the worker opens read-only
+ * @param {number} [opts.ttlMs]
+ * @param {(msg: string) => void} [opts.warn]
+ * @param {(dbPath: string) => import('node:worker_threads').Worker} [opts.spawn] - tests
+ */
+export function createBaselineCache({ dbPath, ttlMs = BASELINE_TTL_MS, warn = () => {}, spawn = spawnBaselineWorker } = {}) {
+  let value = null;
+  let requestedAt = -Infinity;
+  let worker = null;
+  let pending = null; // { resolve, reject } of the one build in flight
+
+  const settle = (fn, arg) => {
+    const p = pending;
+    pending = null;
+    if (p) p[fn](arg);
+  };
+
+  const ensureWorker = () => {
+    if (worker) return worker;
+    worker = spawn(dbPath);
+    worker.unref?.();
+    worker.on('message', (msg) => {
+      if (msg?.error) settle('reject', new Error(msg.error));
+      else {
+        value = msg.baselines;
+        settle('resolve', value);
+      }
+    });
+    const lost = (err) => {
+      worker = null;
+      settle('reject', err);
+    };
+    worker.on('error', (err) => {
+      warn(`duration baselines worker: ${err.message}`);
+      lost(err);
+    });
+    worker.on('exit', (code) => lost(new Error(`duration baselines worker exited (${code})`)));
+    return worker;
+  };
+
+  const cache = {
+    /** Rebuild now; resolves with the new baselines. Joins a build already in flight. */
+    refresh(opts = {}) {
+      if (pending) return pending.promise;
+      requestedAt = opts.now ?? Date.now();
+      let resolve;
+      let reject;
+      const promise = new Promise((res, rej) => { resolve = res; reject = rej; });
+      pending = { resolve, reject, promise };
+      try {
+        ensureWorker().postMessage({ ...opts, now: requestedAt });
+      } catch (err) {
+        settle('reject', err);
+      }
+      return promise;
+    },
+
+    /** The newest baselines, without waiting; a rebuild starts when they are stale. */
+    get(opts = {}) {
+      const now = opts.now ?? Date.now();
+      if (!pending && now - requestedAt >= ttlMs) {
+        cache.refresh(opts).catch((err) => warn(`duration baselines: ${err.message}`));
+      }
+      return value ?? EMPTY_BASELINES;
+    },
+
+    close() {
+      const w = worker;
+      worker = null;
+      return w ? w.terminate() : Promise.resolve();
+    },
+  };
+  return cache;
 }
 
 export function annotateActiveFromDb(db, active, opts = {}) {

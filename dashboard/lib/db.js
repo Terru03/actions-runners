@@ -214,6 +214,9 @@ CREATE INDEX IF NOT EXISTS idx_jobs_runner ON jobs(runner_name, started_at DESC)
 CREATE INDEX IF NOT EXISTS idx_jobs_started ON jobs(started_at);
 CREATE INDEX IF NOT EXISTS idx_jobs_repo_started ON jobs(repo, started_at DESC);
 CREATE INDEX IF NOT EXISTS idx_runs_started ON runs(run_started_at);
+-- The verdict reads the newest failed and runner-lost jobs by completed_at on
+-- every fast tick; without this each read scanned every job (187,000 on forge).
+CREATE INDEX IF NOT EXISTS idx_jobs_completed ON jobs(completed_at);
 
 -- Populated in phase 2. Declared now so the analytics screens do not need a
 -- schema migration on a box nobody is watching.
@@ -288,6 +291,9 @@ CREATE TABLE IF NOT EXISTS alerts (
   notified  INTEGER DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_alerts_open ON alerts(closed_at, opened_at DESC);
+-- The alert snapshot's 40 newest, on every fast tick: a sort of the whole table
+-- without it (34,000 rows on forge, about 50 ms).
+CREATE INDEX IF NOT EXISTS idx_alerts_opened ON alerts(opened_at DESC);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_key_open ON alerts(key) WHERE closed_at IS NULL;
 
 -- Dismissing an alert stops it notifying. It cannot close the interval instead,
