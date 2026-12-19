@@ -97,6 +97,50 @@ runner_freeze_unlock() {
   return 0
 }
 
+# Whether a listener can be frozen without the kernel hanging up its service.
+#
+# A process group that becomes orphaned while one of its members is stopped gets
+# SIGHUP, every member of it (POSIX; xnu's orphanpg). A runner's service is one
+# group: runsvc.sh, node, the listener, the worker and the job's hooks. xnu
+# counts the members whose parent is outside the group but in its session, and
+# calls the group orphaned when that count drops to zero. launchd is in that
+# session, so runsvc.sh makes the count 1. The count also drops, with no rise to
+# match, each time a detached process that launchd has adopted exits. So in a
+# service just started, the first detached helper to exit takes it from 1 to 0.
+# If the listener is frozen at that moment the hangup kills the whole service,
+# the worker with it, before it has reported a job whose steps all passed.
+#
+# At zero or below it can no longer drop TO zero, and a stop is safe.
+# `ps -o jobc` prints the count.
+runner_hup_safe() {
+  local pids jobs
+  pids="$(runner_listeners "$1" | tr -s ' ' ',')"
+  pids="${pids%,}"
+  [ -n "$pids" ] || return 1
+  jobs="$(/bin/ps -o jobc= -p "$pids" 2>/dev/null | sort -n | tail -1 | tr -d ' ')"
+  case "$jobs" in
+    0|-[0-9]*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+# Bring that count to zero now, while nothing in the group is stopped and the
+# hangup has nobody to reach: let detached helpers of our own exit until it is.
+# Works only from inside the runner's process group, where its hooks run. 1: the
+# count would not come down, so the listener must not be frozen.
+runner_settle_group() {
+  local tries=0
+  until runner_hup_safe "$1"; do
+    [ "$tries" -lt 10 ] || return 1
+    tries=$((tries + 1))
+    # The subshell exits at once, so launchd has adopted the sleep by the time
+    # the sleep ends.
+    ( sleep 0.1 >/dev/null 2>&1 & )
+    sleep 0.2
+  done
+  return 0
+}
+
 # Send the stop while the listener is frozen, then let it go. svc.sh waits for
 # the service to exit, which a frozen listener cannot do, so it runs beside the
 # thaw. A second is ample for launchd to pass the signal down to the listener,

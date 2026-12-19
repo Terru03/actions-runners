@@ -31,6 +31,17 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **A drain no longer kills the job it is waiting for.** Holding a draining
+  runner's listener frozen through the end of its last job (#175) could take the
+  whole service down: macOS hangs up (SIGHUP) a process group that is orphaned
+  while a member is stopped, and in a service that had just started, the first
+  detached helper of the completion hook to exit did that. The worker died
+  before it reported, so a job whose steps all passed went red with "lost
+  communication with the server". launchd logged it for 25 runners on ultra on
+  2026-12-18, a day of many drains and resumes. The group is now settled before
+  the listener is frozen, and a listener whose group cannot be settled is not
+  frozen. `scripts/test-drain.sh` runs the drain under a real launchd job, which
+  is the only place this happens.
 - **fleetd's event loop, fourth pass: the stalls left after #173.** A
   profile on forge at load 25-40 and the stall log since the 12-13 restart
   named three: the test-outcome import inserted a whole Playwright run

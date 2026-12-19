@@ -75,6 +75,20 @@
 # every one of them and stays half the lock's ten minutes. Past the bound the
 # listener is let go and the poll takes over.
 #
+# A STOPPED LISTENER CAN TAKE ITS WHOLE SERVICE DOWN
+#
+# Freezing it at any moment was the first version of this hold, and it killed the
+# jobs it was meant to see out. macOS hangs up (SIGHUP) a process group that is
+# orphaned while one of its members is stopped, and in a service that has just
+# started the first detached helper to exit does that to the runner's group
+# (runner_hup_safe in stop-idle-runner.sh). The completion hook starts several.
+# On ultra, 2026-12-18, launchd logged 25 runners "exited due to SIGHUP | sent by
+# bash" in the second their worker's log stopped, before the job was reported, so
+# GitHub called each a lost runner. 23 were the first job since the runner was
+# last started, 2 the second. So the group is settled before the listener is
+# frozen, and a listener whose group cannot be settled is not frozen at all: one
+# more job taken is better than one killed.
+#
 # BOUNDED, ALWAYS. If the worker never exits — a wedged job is exactly the sort
 # of thing someone is draining a runner to deal with — this gives up and leaves
 # the drain marker in place rather than waiting forever. The dashboard keeps
@@ -132,7 +146,15 @@ finish_drain() {
   exit 0
 }
 
-# Returns only when the hold could not be taken or ran past its bound, with the
+# Give the hold up: the poll takes over.
+let_listener_go() {
+  # shellcheck disable=SC2086  # a list of PIDs
+  kill -CONT $1 2>/dev/null
+  trap - EXIT TERM INT HUP
+  runner_freeze_unlock "$DIR"
+}
+
+# Returns only when the hold could not be taken or was given up, with the
 # listener let go and the lock given back; every other way out ends the script.
 hold_listener_to_job_end() {
   local listeners tries=0 held=0
@@ -148,18 +170,27 @@ hold_listener_to_job_end() {
   # shellcheck disable=SC2064,SC2086  # expanded now; a list of PIDs
   trap "kill -CONT $listeners 2>/dev/null; runner_freeze_unlock '$DIR'" EXIT
   trap 'exit 0' TERM INT HUP
+
+  # Under the lock, so nobody else has the listener stopped while it settles.
+  if ! runner_settle_group "$DIR"; then
+    let_listener_go "$listeners"
+    return 0
+  fi
   # shellcheck disable=SC2086
   kill -STOP $listeners 2>/dev/null
+  # Settling takes a moment. If the worker went in it, the listener may have
+  # accepted the next job already, and only the poll checks for that.
+  if ! runner_has_worker "$DIR"; then
+    let_listener_go "$listeners"
+    return 0
+  fi
 
   while runner_has_worker "$DIR"; do
     # A resume lets the listener go at once: the runner is back in service and
     # its next job is welcome.
     [ -f "$DIR/.drain-stop" ] || exit 0
-    if [ "$held" -ge "$FREEZE_MAX_S" ]; then
-      # shellcheck disable=SC2086
-      kill -CONT $listeners 2>/dev/null
-      trap - EXIT TERM INT HUP
-      runner_freeze_unlock "$DIR"
+    if [ "$held" -ge "$FREEZE_MAX_S" ] || ! runner_hup_safe "$DIR"; then
+      let_listener_go "$listeners"
       return 0
     fi
     sleep 1

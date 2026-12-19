@@ -19,6 +19,17 @@
 # and every runner in it is fake.
 set -uo pipefail
 
+# A session of its own, so the group this runs in is already orphaned, as a
+# settled runner's is (runner_hup_safe in stop-idle-runner.sh). From a terminal
+# or an agent it is not, and the holds tested below would rightly be refused.
+if [ -z "${TEST_DRAIN_SESSION:-}" ]; then
+  export TEST_DRAIN_SESSION=1
+  exec perl -MPOSIX=setsid -e '
+    my $pid = fork; die "fork: $!" unless defined $pid;
+    if ($pid) { waitpid $pid, 0; exit($? >> 8 || ($? ? 1 : 0)) }
+    setsid; exec @ARGV; die "exec: $!"' bash "$0" "$@"
+fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$(dirname "$HERE")"
 
@@ -450,6 +461,121 @@ sleep 1
 check "the listener runs on" "$(frozen "$LISTENER_PID")" "running"
 wait "$DSW_PID" 2>/dev/null
 end_queued_runner "$TMP" q-old
+
+echo
+echo "drain-stop-when-idle.sh — a listener whose group cannot be settled"
+# A fake listener in a group of its own under this shell: its count is 1, and
+# nothing this test can exit brings it down. Freezing it would leave its group
+# one exit away from a hangup, so it must run on.
+make_runner q-uns testowner/q-uns host-q-uns
+printf '{"agentName":"host-q-uns","useV2Flow":true}\n' > "$TMP/q-uns/.runner"
+touch "$TMP/q-uns/.drain-stop"
+( exec -a "$TMP/q-uns/bin/Runner.Worker spawnclient 1 2" sleep 60 ) &
+WORKER_PID=$!
+set -m
+( exec -a "$TMP/q-uns/bin/Runner.Listener run --startuptype service" sleep 60 ) &
+LISTENER_PID=$!
+set +m
+sleep 0.5
+check "its group is one exit from a hangup" "$(/bin/ps -o jobc= -p "$LISTENER_PID" | tr -d ' ')" "1"
+"$ROOT/scripts/drain-stop-when-idle.sh" "$TMP/q-uns" 8 >/dev/null 2>&1 &
+DSW_PID=$!
+SEEN=running
+while kill -0 "$DSW_PID" 2>/dev/null; do
+  [ "$(proc_state "$LISTENER_PID")" = T ] && SEEN=frozen
+  sleep 0.1
+done
+wait "$DSW_PID" 2>/dev/null
+check "it is never frozen" "$SEEN" "running"
+check "the job is not touched" "$(alive "$WORKER_PID")" "alive"
+check "nothing is stopped" "$(svc_log q-uns)" ""
+check "the flag stays for the next job" "$(has "$TMP/q-uns/.drain-stop")" "yes"
+check "and the lock is given back" "$(has "$TMP/q-uns/.drain-freeze.lock")" "no"
+kill "$WORKER_PID" "$LISTENER_PID" 2>/dev/null
+wait "$WORKER_PID" "$LISTENER_PID" 2>/dev/null
+
+echo
+echo "drain-stop-when-idle.sh — the first job of a service launchd just started"
+# ultra 2026-12-18: 25 jobs passed every step and died at "Complete job".
+# Their listener was frozen when a helper of the completion hook exited, which
+# orphaned the runner's process group, and macOS sent all of it SIGHUP. Only a
+# real launchd job has the process group that does this, so this is one, in the
+# runner's shape: a service, a listener, and a worker whose hook starts the
+# real script and a detached helper. The helper waits for the freeze (or 6 s)
+# and exits; the worker then reports.
+LD="$TMP/launchd-job"
+LABEL="test.actions-runners.drain.$$"
+DOMAIN="gui/$(id -u)"
+launchctl print "$DOMAIN" >/dev/null 2>&1 || DOMAIN="user/$(id -u)"
+mkdir -p "$LD/bin" "$LD/_diag" "$LD/scripts"
+# Copies, since launchd jobs may not read a checkout under ~/Desktop or
+# ~/Documents.
+cp "$ROOT/scripts/drain-stop-when-idle.sh" "$ROOT/scripts/stop-idle-runner.sh" "$LD/scripts/"
+printf '{"agentName":"host-launchd-job","useV2Flow":true}\n' > "$LD/.runner"
+printf 'draining\nrequested_at=1\nby=tiers\n' > "$LD/.drain"
+touch "$LD/.drain-stop"
+cat > "$LD/svc.sh" <<'SVC'
+#!/usr/bin/env bash
+here="$(cd "$(dirname "$0")" && pwd)"
+echo "$1" >> "$here/svc.log"
+[ "$1" = stop ] && pkill -TERM -f "$here/bin/Runner\.Listener"
+exit 0
+SVC
+cat > "$LD/helper.sh" <<'HELPER'
+#!/usr/bin/env bash
+for _ in $(seq 60); do
+  case "$(/bin/ps -o state= -p "$(cat "$1/listener.pid")")" in T*) touch "$1/saw-frozen"; break ;; esac
+  sleep 0.1
+done
+touch "$1/helper-done"
+HELPER
+cat > "$LD/worker.sh" <<'WORKER'
+d="$1"
+RUNNER_TRACKING_ID="" nohup "$d/scripts/drain-stop-when-idle.sh" "$d" 30 >/dev/null 2>&1 &
+( "$d/helper.sh" "$d" >/dev/null 2>&1 & )
+while [ ! -f "$d/helper-done" ]; do sleep 0.1; done
+sleep 1
+touch "$d/reported"
+WORKER
+cat > "$LD/runsvc.sh" <<'RUNSVC'
+#!/usr/bin/env bash
+d="$1"
+( exec -a "$d/bin/Runner.Listener run --startuptype service" sleep 60 ) &
+listener=$!
+echo "$listener" > "$d/listener.pid"
+/bin/ps -o jobc= -p "$listener" | tr -d ' ' > "$d/jobc"
+( exec -a "$d/bin/Runner.Worker spawnclient 1 2" bash "$d/worker.sh" "$d" ) &
+wait "$listener"
+# The service outlives the script's last write, so the marker can be read.
+for _ in $(seq 50); do [ -f "$d/.drain-stop" ] || break; sleep 0.1; done
+exit 0
+RUNSVC
+chmod +x "$LD"/*.sh
+cat > "$LD/job.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Label</key><string>$LABEL</string>
+<key>ProgramArguments</key><array><string>$LD/runsvc.sh</string><string>$LD</string></array>
+<key>RunAtLoad</key><true/><key>SessionCreate</key><true/><key>ProcessType</key><string>Interactive</string>
+</dict></plist>
+PLIST
+if launchctl bootstrap "$DOMAIN" "$LD/job.plist" 2>/dev/null; then
+  for _ in $(seq 150); do
+    launchctl print "$DOMAIN/$LABEL" 2>/dev/null | grep -q 'state = not running' && break
+    sleep 0.2
+  done
+  ENDED="$(launchctl print "$DOMAIN/$LABEL" 2>/dev/null | sed -nE 's/.*last (terminating signal|exit code) = (.*)/\2/p' | head -1)"
+  launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null
+  check "its group starts one exit from a hangup" "$(cat "$LD/jobc" 2>/dev/null)" "1"
+  check "the listener is held" "$(has "$LD/saw-frozen")" "yes"
+  check "the worker lives to report its job" "$(has "$LD/reported")" "yes"
+  check "the service is stopped, not hung up" "$ENDED" "0"
+  check "by the drain" "$(svc_log launchd-job)" "stop,"
+  check "the marker reads drained" "$(head -1 "$LD/.drain")" "drained"
+else
+  bad "launchd refused the test job in $DOMAIN, so the hangup is not tested"
+fi
 
 echo
 echo "stop-idle-runner.sh — a listener another drain holds"
