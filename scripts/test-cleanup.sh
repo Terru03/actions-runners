@@ -934,6 +934,30 @@ FLEET_CLEANUP_GRADLE_CREATED_DAYS=4 clean --apply > "$T/out"
 clean --apply > "$T/out"
 ok "unset, it removes its script" "$(gone "$G")" "removed"
 
+echo "== GitHub's busy check asks several repositories at once, each for a bounded time =="
+setup 98
+echo 120 > "$T/free"
+mkdir -p "$T/asking"
+# Each call waits (10 s at most) until all three repositories are being asked.
+cat > "$T/bin/gh" <<EOF
+#!/usr/bin/env bash
+: > "$T/asking/\$\$"
+for _ in \$(seq 100); do
+  [ "\$(ls "$T/asking" | wc -l)" -ge 3 ] && { echo RL-web; exit 0; }
+  sleep 0.1
+done
+exit 1
+EOF
+clean > "$T/out"
+ok "all three were asked together" "$(grep -c '^  RL-web$' "$T/out")" "1"
+ok "...and none failed" "$(grep -c "busy check failed" "$T/out")" "0"
+printf '#!/usr/bin/env bash\nexec sleep 60\n' > "$T/bin/gh"
+START="$(date +%s)"
+FLEET_CLEANUP_GH_TIMEOUT_S=1 clean --apply > "$T/out"
+ok "a call that hangs is given up" "$([ $(( $(date +%s) - START )) -lt 40 ] && echo yes || echo no)" "yes"
+ok "...and counts as no answer: every runner is building" "$(grep -c 'every runner counts as building' "$T/out")" "1"
+ok "...so no simulator is touched" "$(calls 'simctl erase')" "0"
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

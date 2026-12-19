@@ -76,6 +76,7 @@ Used by `cleanup.sh` and `cleanupctl.sh`. See
 
 | Variable | Default | What it does |
 |---|---|---|
+| `FLEET_CLEANUP_GH_TIMEOUT_S` | `30` | How long `cleanup.sh` waits for each repository's busy runners from GitHub (eight are asked at a time). One that does not answer counts as failed: the admission slots decide. |
 | `FLEET_CLEANUP_PRESSURE_GB` | `FLEET_ADMIT_MIN_FREE_DISK_GB` + 20 | Below this much usable disk, `--auto` acts on every tick and takes the pressure steps too. |
 | `FLEET_CLEANUP_RUNNER_CACHE_DAYS` | `7` | Remove a runner's warm build caches (everything beside the checkout in `_work/<repo>/` that is not a git checkout: `DerivedData-*`, `spm-*`, `venvs`, `venv-kit-*`, `duckdb-native-work`, …) unused this long; under pressure, all of them. `cleanup.sh` does it to idle runners, the job-completed hook to the job's own workspace ([`hooks/work-trim.sh`](reference/scripts.md#hookswork-trimsh)). |
 | `FLEET_CLEANUP_LOCK_BUDGET_S` | `40` | How long `cleanup.sh` may hold the admission mutex while it trims one idle runner's `_work` (at most 50: the hooks take a mutex older than 60 s for wreckage). Past it the trim stops and the rest waits for the next pass. |
