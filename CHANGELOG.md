@@ -10,6 +10,13 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Changed
 
+- **`cleanup.sh` asks GitHub for busy runners eight repositories at a time, 30 s
+  each at most.** It asked one after another: ultra's 35 repositories at 6-9 s a
+  call (2026-12-19, a slow router) took over five minutes of every pass and ran
+  the disk steward's 300 s preview out of time. A call that is given up counts
+  as no answer, as before: the admission slots decide, or nothing is deleted.
+  `FLEET_CLEANUP_GH_TIMEOUT_S` changes the 30 s.
+
 - **A draining runner's listener is held up to 300 s, not 120 s.** The hold
   covers its last job's tail, mostly the runner's orphan sweep. Over
   2026-12-10..13, 7 of 4,911 jobs on ultra had a tail past 120 s (longest

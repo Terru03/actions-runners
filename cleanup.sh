@@ -387,21 +387,31 @@ for d in "$ROOT"/*/; do
   LOCAL="$LOCAL$(runner_name "$d") "
 done
 rm -f /tmp/.cleanup-gh-failed
-for d in "$ROOT"/*/; do
-  [ -f "$d/.runner" ] || continue
-  repo=$(python3 -c "import json;print(json.load(open('$d/.runner',encoding='utf-8-sig'))['gitHubUrl'].split('github.com/')[-1])" 2>/dev/null) || continue
-  echo "$repo"
-done | sort -u | while read -r repo; do
+# One repository's busy runners. Asked eight at a time, each for at most GH_S
+# seconds: one after another, ultra's 35 repositories took over five minutes
+# behind a slow router (2026-12-19, 6-9 s a call), and the disk steward's
+# 300 s preview timed out before a single step ran.
+GH_S="${FLEET_CLEANUP_GH_TIMEOUT_S:-30}"
+case "$GH_S" in '' | 0 | *[!0-9]*) GH_S=30 ;; esac
+repo_busy() {
+  local out
   # On failure gh prints GitHub's error body to stdout ({"message": "Requires
   # authentication", ...} over SSH, where it has no keychain token), which used
   # to land in this list as runner names. Only a successful call counts, and
   # only lines shaped like a runner name.
-  if out="$(gh api "repos/$repo/actions/runners" --jq '.runners[] | select(.busy) | .name' 2>/dev/null)"; then
+  if out="$(perl -e 'alarm shift; exec @ARGV' "$GH_S" gh api "repos/$1/actions/runners" --jq '.runners[] | select(.busy) | .name' 2>/dev/null)"; then
     printf '%s\n' "$out" | grep -E '^[A-Za-z0-9._-]+$'
   else
     : > /tmp/.cleanup-gh-failed
   fi
-done > /tmp/.cleanup-busy 2>/dev/null
+  return 0
+}
+export -f repo_busy
+for d in "$ROOT"/*/; do
+  [ -f "$d/.runner" ] || continue
+  repo=$(python3 -c "import json;print(json.load(open('$d/.runner',encoding='utf-8-sig'))['gitHubUrl'].split('github.com/')[-1])" 2>/dev/null) || continue
+  echo "$repo"
+done | sort -u | GH_S="$GH_S" xargs -P 8 -I{} bash -c 'repo_busy "$1"' _ {} > /tmp/.cleanup-busy 2>/dev/null
 # A runner held by the admission hook is "busy" to GitHub but is running
 # nothing: its job is parked before its first step, waiting for a slot or for
 # disk. Counting those as busy deadlocked the fleet on 2026-09-30 — the disk
