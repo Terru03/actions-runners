@@ -769,6 +769,21 @@ listener to finish: on the broker flow it reports the job itself, and the
 listener's own report after the worker exits is skipped for those jobs. A job
 GitHub offered in between was never acknowledged, and goes to another runner.
 
+**It settles the runner's process group before it freezes anything.** macOS
+sends SIGHUP to every member of a process group that becomes orphaned while one
+of them is stopped. launchd being the parent of `runsvc.sh` is what keeps a
+runner's group from counting as orphaned, and the kernel's count of that
+(`ps -o jobc`) starts at 1 and drops each time a detached process launchd has
+adopted exits. So in a service just started, the first detached helper to exit
+while the listener was frozen killed the listener and the worker, before the
+worker had reported a job whose steps all passed. On ultra on 2026-12-18 launchd
+logged this for 25 runners (`exited due to SIGHUP | sent by bash`). The script
+now lets short detached helpers of its own exit until the count is zero, with
+nothing stopped, and only then freezes the listener; from there the count cannot
+drop *to* zero again. It checks the count every second of the hold, and where it
+cannot bring it down it does not freeze the listener at all, which leaves the
+poll below.
+
 The hold is taken only on a runner on the broker flow (`useV2Flow` in its
 `.runner`, or the broker listener in its newest `_diag` log); elsewhere the
 listener still reports the job after the worker exits, and the poll is all
