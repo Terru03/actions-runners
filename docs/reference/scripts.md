@@ -1050,6 +1050,32 @@ Source: [`hooks/emulator-control.sh`](https://github.com/addisdev/actions-runner
 hooks/tests/emulator.sh   # stand-in emulators, fake adb; no real emulator is touched
 ```
 
+### `hooks/proc-reap.sh`
+
+Internal helper used by both job hooks and by every `cleanup.sh` pass. Stops
+the processes a finished job left running in its runner's `_work`, such as the
+web servers Playwright starts detached and cannot stop when a cancelled run is
+SIGKILLed. GitHub's own orphan scan does not find them where
+[`shims/ps`](#scriptsinstall-ps-shimsh) is installed.
+
+A process tree is stopped only when its top process belongs to launchd, runs as
+the runner user, and has its working directory or executable inside that
+runner's `_work`. A running job hangs off its `Runner.Listener`, so it never
+matches. Kept: anything with a terminal, anything with an empty
+`RUNNER_TRACKING_ID` (the documented way to outlive a job), anything whose
+environment can be read and holds no tracking id, and the daemons the host
+shares (adb, Gradle, Kotlin, emulators, simulators). `started` takes only what
+began before this job's worker; `sweep` takes only runners with no job.
+SIGTERM comes first, SIGKILL after `FLEET_PROC_REAP_TERM_WAIT_S`. Each stopped
+tree is one line in the job log and in `dashboard/logs/proc-reap.ndjson`. See
+[Leftover process variables](../configuration.md#leftover-process-variables).
+Source: [`hooks/proc-reap.sh`](https://github.com/addisdev/actions-runners/blob/main/hooks/proc-reap.sh).
+
+```bash
+hooks/proc-reap.sh sweep --dry-run   # what would be stopped, and what is kept and why
+hooks/tests/proc-reap.sh             # real processes in a throwaway fleet root
+```
+
 ### `hooks/shm-reap.sh`
 
 Internal helper used by both job hooks. Removes System V shared memory segments

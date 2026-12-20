@@ -135,6 +135,9 @@ jobs:
       - name: Shared memory sweep tests
         run: bash hooks/tests/shm.sh
 
+      - name: Leftover process reaper tests
+        run: bash hooks/tests/proc-reap.sh
+
       - name: CI artifacts prune tests
         run: bash hooks/tests/ci-artifacts.sh
       - name: CI artifacts push to the coordinator (two-host hand-off)

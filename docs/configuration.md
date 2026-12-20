@@ -498,6 +498,19 @@ interactive Xcode sessions on hosts that are also developer workstations.
 | `FLEET_SIMULATOR_CLEANUP` | `0` | Set to `1` to enable job-scoped simulator shutdown. |
 | `FLEET_SIMULATOR_RUNNERS` | empty | Space- or comma-separated runner-name shell patterns whose jobs use Apple simulators. After the final overlapping selected job ends, devices created since the first job began are shut down; devices already booted beforehand are preserved. A guardian also cleans up if the worker exits without its completed hook. |
 
+## Leftover process variables
+
+Used by both job hooks and `cleanup.sh` through
+[`hooks/proc-reap.sh`](reference/scripts.md#hooksproc-reapsh), which stops what
+a finished job left running in its runner's `_work`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `FLEET_PROC_REAP` | `1` | Set to `0` to turn it off. |
+| `FLEET_PROC_REAP_TERM_WAIT_S` | `5` | Seconds between SIGTERM and SIGKILL. |
+| `FLEET_PROC_REAP_LSOF_WAIT_S` | `10` | Longest wait for `lsof`; past it nothing is stopped and the job goes on. |
+| `FLEET_PROC_REAP_LOG` | `dashboard/logs/proc-reap.ndjson` | One `reaped` line per stopped tree: runner, repo, run, pids, start time, memory, how many needed SIGKILL. |
+
 ## Shared memory variables
 
 Used by both job hooks through `hooks/shm-reap.sh`. A Postgres cluster that a

@@ -38,6 +38,16 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **A cancelled job's web servers no longer run on for days.** Playwright starts
+  its `webServer` processes detached; a run that is SIGKILLed leaves them with
+  launchd, and the runner's own orphan scan, which would have found them, is
+  answered by `shims/ps`. On ultra a Jerv web e2e job cancelled on 2026-12-17
+  left two `wrangler dev` trees and a stub API; three days later one `workerd`
+  held 5 GB. `hooks/proc-reap.sh` now stops what a finished job left in its
+  runner's `_work`: as the job ends, before the next one starts, and on every
+  `cleanup.sh` pass for a runner with no job. It never touches a running job,
+  another runner's `_work`, a person's shell or server, or a shared daemon
+  (adb, Gradle, emulators). `FLEET_PROC_REAP=0` turns it off.
 - **A drain no longer kills the job it is waiting for.** Holding a draining
   runner's listener frozen through the end of its last job (#175) could take the
   whole service down: macOS hangs up (SIGHUP) a process group that is orphaned

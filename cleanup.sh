@@ -272,6 +272,22 @@ reap_orphan_emulators() {
 reap_orphan_emulators
 
 # ---------------------------------------------------------------------------
+# Processes a finished job left in an idle runner's _work, on every tick. Both
+# job hooks stop them too; this is for a runner whose completed hook was killed
+# and that gets no next job for days (a parked standby). What counts as a
+# leftover is in hooks/proc-reap.sh.
+# ---------------------------------------------------------------------------
+if [ -f "$HERE/hooks/proc-reap.sh" ]; then
+  if [ "$APPLY" = 1 ]; then _pr_mode=""; else _pr_mode="--dry-run"; fi
+  # shellcheck disable=SC2086  # empty is no argument
+  _pr_out="$(FLEET_ROOT="$ROOT" bash "$HERE/hooks/proc-reap.sh" sweep $_pr_mode 2>&1)"
+  if [ -n "$_pr_out" ]; then
+    say "==> processes finished jobs left running"
+    say "$(printf '%s\n' "$_pr_out" | sed 's/^/    /')"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
 # Stray simulators, on every tick (one ps when none is old enough). A session
 # or a tool that boots a simulator and walks away leaves it running for hours:
 # on ultra (2026-10-30) a plain "iPhone 17" ran Jerv for 5 h with nothing
