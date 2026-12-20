@@ -102,7 +102,7 @@ What it refuses to do:
   `xcode-<major>` and `xcode-<major>.<minor>` must match `xcodebuild -version`
   under the runner's `DEVELOPER_DIR` (`FLEET_RUNNER_DEVELOPER_DIR`) or, without
   one, the host's `xcode-select -p`: `xcode-27` matches any 27.x, `xcode-26.6`
-  only 26.6.x. Other labels are not checked. The check runs before anything is
+  only 26.6.x, selected or installed beside it. Other labels are not checked. The check runs before anything is
   downloaded or created, and the message names the label that would be true.
   `--force-xcode-label` registers anyway, with a warning. The rule is
   [`scripts/xcode-label.sh`](#scriptsxcode-labelsh).
@@ -139,9 +139,12 @@ scripts/xcode-label.sh facts [--root FLEET_ROOT]                 # selected Xcod
 ```
 
 A label names the Xcode a job **gets**: the runner's `DEVELOPER_DIR` if its
-`.env` sets one, else the selected Xcode. There is no label for "installed but
-not selected": a runner that should build with a second Xcode gets it in its
-`.env` (`FLEET_RUNNER_DEVELOPER_DIR` at registration) and that Xcode's label.
+`.env` sets one, else the selected Xcode. A runner that should build everything
+with a second Xcode gets it in its `.env` (`FLEET_RUNNER_DEVELOPER_DIR` at
+registration) and that Xcode's label. Without its own `DEVELOPER_DIR`, a label
+with a minor version (`xcode-26.6`) also holds when that Xcode is installed in
+`/Applications` beside the selected one: the job that asks for it must select it
+itself. A bare `xcode-26` must be the selected Xcode.
 A host where `xcodebuild` does not answer has no Xcode, so every `xcode-*`
 label there is wrong. `scripts/xcode-label-cases.tsv` is the case table the
 shell and JavaScript copies of the rule are both tested against.

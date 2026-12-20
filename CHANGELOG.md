@@ -48,6 +48,12 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   `cleanup.sh` pass for a runner with no job. It never touches a running job,
   another runner's `_work`, a person's shell or server, or a shared daemon
   (adb, Gradle, emulators). `FLEET_PROC_REAP=0` turns it off.
+- **`xcode-26.6` is no longer config drift where 26.6 is installed.** The kit's
+  runners on forge and ultra carry it for one job, which selects that Xcode
+  itself and fails if it cannot, while their other jobs build with the selected
+  27.2. A label with a minor version now holds for an Xcode installed in
+  `/Applications` beside the selected one. A bare `xcode-26` still has to be
+  the selected Xcode, and a runner with its own `DEVELOPER_DIR` is held to it.
 - **A drain no longer kills the job it is waiting for.** Holding a draining
   runner's listener frozen through the end of its last job (#175) could take the
   whole service down: macOS hangs up (SIGHUP) a process group that is orphaned

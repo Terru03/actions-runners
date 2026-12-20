@@ -26,6 +26,13 @@ SH
 printf '#!/bin/sh\necho /Applications/Xcode.app/Contents/Developer\n' > "$T/bin/xcode-select"
 chmod +x "$T/bin/xcodebuild" "$T/bin/xcode-select"
 export XCODE_LABEL_XCODEBUILD="$T/bin/xcodebuild" XCODE_LABEL_XCODE_SELECT="$T/bin/xcode-select"
+# This host's real Xcodes stay out of it; install <app name> <version> adds one.
+export XCODE_LABEL_APPS_DIR="$T/apps"; mkdir -p "$T/apps"
+install() {
+  mkdir -p "$T/apps/$1/Contents/Developer"
+  printf '<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleShortVersionString</key><string>%s</string></dict></plist>' \
+    "$2" > "$T/apps/$1/Contents/Info.plist"
+}
 selected() { if [ "$1" = - ]; then rm -f "$T/xcode/selected"; else printf '%s' "$1" > "$T/xcode/selected"; fi; }
 other() { printf '%s' "$2" > "$T/xcode/$(printf '%s' "$1" | tr / _)"; }
 
@@ -69,7 +76,23 @@ out="$("$LIB" check ci ui-web release)"; rc=$?
 [ "$rc" = 0 ] && [ -z "$out" ] || fail "no xcode labels: rc=$rc out=$out"
 out="$("$LIB" check --developer-dir /Applications/Xcode-26.6.app/Contents/Developer xcode-26.6)"; rc=$?
 [ "$rc" = 0 ] || fail "a non-selected Xcode named by DEVELOPER_DIR: rc=$rc $out"
+# Installed beside the selected one: a minor label holds, a bare major does not.
+"$LIB" check xcode-26.6 >/dev/null && fail "xcode-26.6 with no 26.6 installed passed"
+install Xcode-26.6.app 26.6
+install Xcode.app 27.2
+out="$("$LIB" check ci,xcode-26.6)"; rc=$?
+[ "$rc" = 0 ] && [ -z "$out" ] || fail "xcode-26.6 installed beside 27.2: rc=$rc $out"
+"$LIB" check xcode-26 >/dev/null && fail "a bare xcode-26 passed because 26.6 is installed (2026-11-19)"
+"$LIB" check xcode-26.5 >/dev/null && fail "xcode-26.5 passed on an installed 26.6"
+other /opt/Xcode-25.app/Contents/Developer 25.0
+"$LIB" check --developer-dir /opt/Xcode-25.app/Contents/Developer xcode-26.6 >/dev/null \
+  && fail "an installed Xcode excused a runner whose own DEVELOPER_DIR is another"
+want="$(printf 'installed\t%s\t26.6\ninstalled\t%s\t27.2' "$T/apps/Xcode-26.6.app/Contents/Developer" "$T/apps/Xcode.app/Contents/Developer")"
+[ "$("$LIB" facts --root "$T/none" | grep '^installed')" = "$want" ] || fail "facts: installed lines"
 selected -
+"$LIB" check xcode-26.6 >/dev/null && fail "xcode-26.6 passed on a host where xcodebuild does not answer"
+rm -r "$T/apps/Xcode-26.6.app" "$T/apps/Xcode.app"
+
 out="$("$LIB" check ci xcode-27)"; rc=$?
 [ "$rc" = 1 ] || fail "xcodebuild missing: rc=$rc"
 echo "$out" | grep -q 'xcodebuild does not answer' || fail "xcodebuild missing message: $out"

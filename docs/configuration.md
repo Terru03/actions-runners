@@ -293,7 +293,7 @@ runners already on the host: if a runner there carries `ci` and runs jobs with
 it, the host can serve `ci`. Do not add a label for something not installed — a
 host advertising `xcode-27` without it does not fail at placement, it fails
 halfway through somebody's build. An `xcode-*` label here must name the
-**selected** Xcode: `scripts/join-host.sh` fails preflight otherwise,
+**selected** Xcode (or, with a minor version, an installed one): `scripts/join-host.sh` fails preflight otherwise,
 `register.sh` refuses the runner autoscale would place with it, and fleetd's
 daily check reports it under `config-drift`
 ([the rule](reference/scripts.md#scriptsxcode-labelsh)).

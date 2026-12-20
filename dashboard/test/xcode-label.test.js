@@ -35,6 +35,7 @@ describe('parseFacts', () => {
     assert.deepEqual(f, {
       checkedAt: 5,
       selected: { developerDir: '/Applications/Xcode.app/Contents/Developer', version: '27.2' },
+      installed: [],
       runners: { 'kit-old': { developerDir: '/Applications/Xcode-26.6.app/Contents/Developer', version: '26.6' } },
     });
   });
@@ -119,6 +120,27 @@ describe('xcodeLabelDrift', () => {
     })]);
     assert.deepEqual(d.map((x) => x.runner), ['ultra-kit-old-wrong']);
     assert.match(d[0].detail, /DEVELOPER_DIR \(\/Applications\/Xcode-26\.6\.app\/Contents\/Developer\) is Xcode 26\.6/);
+  });
+  test('a minor label may name an Xcode installed beside the selected one (the kit on forge, 12-18)', () => {
+    const xcode = parseFacts(`${FACTS}installed\t/Applications/Xcode-26.6.app/Contents/Developer\t26.6\n`
+      + 'runner\town-25\t/opt/Xcode-25.app/Contents/Developer\t25.0\n');
+    const d = xcodeLabelDrift([host({
+      xcode,
+      labels: ['ci', 'xcode-26.6'],
+      runners: [
+        { name: 'forge-kit', dirName: 'kit', labels: ['ci', 'xcode-26.6'] },
+        { name: 'bare-major', dirName: 'a', labels: ['xcode-26'] },
+        { name: 'other-minor', dirName: 'b', labels: ['xcode-26.5'] },
+        { name: 'own-dir', dirName: 'own-25', labels: ['xcode-26.6'] },
+      ],
+    })]);
+    assert.deepEqual(d.map((x) => x.runner), ['bare-major', 'other-minor', 'own-dir']);
+  });
+  test('facts from an agent without installed lines keep the old answer', () => {
+    const xcode = parseFacts(FACTS);
+    delete xcode.installed;
+    const d = xcodeLabelDrift([host({ xcode, runners: [{ name: 'r', dirName: 'r', labels: ['xcode-26.6'] }] })]);
+    assert.equal(d.length, 1);
   });
   test('no Xcode on the host: every xcode label is drift, other labels are not', () => {
     const d = xcodeLabelDrift([host({
