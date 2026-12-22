@@ -958,6 +958,75 @@ ok "a call that hangs is given up" "$([ $(( $(date +%s) - START )) -lt 40 ] && e
 ok "...and counts as no answer: every runner is building" "$(grep -c 'every runner counts as building' "$T/out")" "1"
 ok "...so no simulator is touched" "$(calls 'simctl erase')" "0"
 
+echo "== a checkout whose .git outgrew the repo goes whole, only on an idle runner and past both limits =="
+# ultra, 2026-12-21: partial clones with gc.auto=0 gain packs with every job;
+# one idle runner's .git was 10.7 GB in 963 packs for 0.33 GB of objects.
+# grown CO PACKS KB: a checkout with that many packs, whose .git du calls KB.
+grown() {
+  local i
+  repo "$1"
+  mkdir -p "$1/.git/objects/pack" "$1/build"
+  for ((i = 0; i < $2; i++)); do : > "$1/.git/objects/pack/pack-$i.pack"; done
+  echo "$3" > "$1/.git/.du-kb"
+}
+setup 99
+echo 120 > "$T/free"
+echo "RL-web" > "$T/busy"
+cat > "$T/bin/du" <<'STUB'
+#!/usr/bin/env bash
+p="${*: -1}"
+if [ "$1" = -sk ] && [ -f "$p/.du-kb" ]; then printf '%s\t%s\n' "$(cat "$p/.du-kb")" "$p"; else exec /usr/bin/du "$@"; fi
+STUB
+chmod +x "$T/bin/du"
+GB3=$((3 * 1048576))
+W="$T/ios/_work"
+grown "$W/ios/ios" 301 "$GB3"
+grown "$W/_tool/_tool" 301 "$GB3"           # the runner's own folders
+grown "$W/ios/fixtures" 301 "$GB3"          # beside the checkout, not it
+grown "$T/web/_work/web/web" 301 "$GB3"     # building
+grown "$T/android/_work/android/android" 301 $((2 * 1048576)) # packs, but 2 GB is not over 2 GB
+grown "$T/android/_work/big/big" 300 "$GB3" # big, but 300 packs is not over 300
+mkdir -p "$T/android/_work/linked/linked" "$W/ios/DerivedData-App" "$W/ios/spm-App" "$W/ios/venvs"
+echo "gitdir: $W/ios/ios/.git" > "$T/android/_work/linked/linked/.git"
+clean > "$T/out"
+LINE='MB  ios/_work/ios/ios (.git is 3072 MB in 301 packs; the next job clones it fresh)'
+ok "a dry run lists it with its size and packs" "$(grep -F '[dry-run]' "$T/out" | grep -cF "$LINE")" "1"
+ok "and nothing else" "$(grep -c 'clones it fresh' "$T/out")" "1"
+ok "and counts it" "$(grep -c '^    1 checkouts, ' "$T/out")" "1"
+ok "and does not list its build output again" "$(grep -c 'ios/_work/ios/ios/build' "$T/out")" "0"
+ok "and removes nothing" "$(gone "$W/ios/ios/.git")" "kept"
+FLEET_CLEANUP_GIT_MAX_GB=0 clean > "$T/out"
+ok "FLEET_CLEANUP_GIT_MAX_GB=0 turns it off" "$(grep -c 'outgrew the repo\|clones it fresh' "$T/out")" "0"
+FLEET_CLEANUP_GIT_MAX_GB=1 FLEET_CLEANUP_GIT_MAX_PACKS=299 clean > "$T/out"
+ok "both limits can be set" "$(grep -c 'clones it fresh' "$T/out")" "3"
+FLEET_CLEANUP_GIT_MAX_GB=2x FLEET_CLEANUP_GIT_MAX_PACKS=many clean > "$T/out"
+ok "a limit that is no number is the default" "$(grep -c 'clones it fresh' "$T/out")" "1"
+FLEET_CLEANUP_LOCK_BUDGET_S=0 clean --apply > "$T/out"
+ok "past the mutex budget it stays" "$(gone "$W/ios/ios/.git")" "kept"
+ok "and it says so" "$(grep -c "left ios/_work/ios/ios: admission's mutex" "$T/out")" "1"
+ln -s /bin/sleep "$T/ios/bin-worker"
+mkdir -p "$T/ios/bin" && mv "$T/ios/bin-worker" "$T/ios/bin/Runner.Worker"
+"$T/ios/bin/Runner.Worker" 300 >/dev/null 2>&1 &
+WORKER=$!
+clean --apply > "$T/out"
+ok "a runner whose job just started keeps its checkout" "$(gone "$W/ios/ios/.git")" "kept"
+ok "and it says why" "$(grep -c 'skipped ios/_work/ios/ios: a job started since this pass began' "$T/out")" "1"
+{ kill "$WORKER"; wait "$WORKER"; } 2>/dev/null
+clean --apply > "$T/out"
+ok "an idle runner's outgrown checkout goes" "$(gone "$W/ios/ios")" "removed"
+ok "with its line in the log" "$(grep -cF "$LINE" "$T/out")" "1"
+ok "its DerivedData stays" "$(gone "$W/ios/DerivedData-App")" "kept"
+ok "its SwiftPM cache stays" "$(gone "$W/ios/spm-App")" "kept"
+ok "its venvs stay" "$(gone "$W/ios/venvs")" "kept"
+ok "another checkout beside it stays" "$(gone "$W/ios/fixtures/.git")" "kept"
+ok "the runner's own _tool stays" "$(gone "$W/_tool/_tool/.git")" "kept"
+ok "a building runner's stays" "$(gone "$T/web/_work/web/web/.git")" "kept"
+ok "many packs under the size limit stay" "$(gone "$T/android/_work/android/android/.git")" "kept"
+ok "a big .git in few packs stays" "$(gone "$T/android/_work/big/big/.git")" "kept"
+ok "a .git that is a file stays" "$(gone "$T/android/_work/linked/linked/.git")" "kept"
+ok "admission's mutex is released" "$(gone "$T/.admission/mutex")" "removed"
+ok "the trash is emptied" "$(find "$T/.work-trash" -mindepth 1 -maxdepth 1 -name 'run.*' 2>/dev/null | wc -l | tr -d ' ')" "0"
+
 echo
 echo "passed $PASS, failed $FAIL"
 [ "$FAIL" -eq 0 ]

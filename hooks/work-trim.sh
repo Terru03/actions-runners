@@ -20,7 +20,8 @@
 #     test output). actions/checkout runs `git clean -ffdx` before the next job
 #     anyway (no workflow in the fleet sets `clean: false`), so this only moves
 #     that deletion from the next job's start to this job's end. Tracked files
-#     and .git stay: the next fetch is still incremental.
+#     and .git stay: the next fetch is still incremental. (A .git grown far
+#     past its repository is cleanup.sh's to deal with, on an idle runner.)
 #   - the workspace's warm caches (every entry beside the checkout that is not
 #     itself a git checkout), when the disk is under the pressure line
 #     (FLEET_CLEANUP_PRESSURE_GB, else the admission floor + 20 GB, the same

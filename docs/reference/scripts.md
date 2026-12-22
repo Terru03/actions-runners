@@ -27,7 +27,7 @@ without `--repair` — have no `--apply` because there is nothing to guard.
 | `healthctl.sh` | Install a LaunchAgent that runs `health.sh --repair` on a timer | n/a — subcommands |
 | `cleanupctl.sh` | Install a LaunchAgent that runs `cleanup.sh --apply --auto` every 15 minutes | n/a — subcommands |
 | `runs.sh` | What is building across every repo, and on which machine | read-only |
-| `cleanup.sh` | Erase idle CI simulators and AVDs (keeping runners' snapshot AVDs), stop orphaned CI emulators; prune stale DerivedData, dead simulators, old `_diag`, superseded runner versions | **yes** |
+| `cleanup.sh` | Erase idle CI simulators and AVDs (keeping runners' snapshot AVDs), stop orphaned CI emulators; prune stale DerivedData, checkouts whose `.git` outgrew the repo, dead simulators, old `_diag`, superseded runner versions | **yes** |
 | `preflight.sh` | Check a host against what the workflows assume | read-only, installs nothing |
 | `scripts/nightly-dispatch.sh` | Start each nightly suite with `gh workflow run` in its slot (00:30–04:00 Eastern) from `nightly-dispatch.tsv`; `--plan`, `--check`, `--dry-run`, `--install` | no — `--dry-run` and `--check` dispatch nothing |
 | `scripts/test-nightly-dispatch.sh` | Shell tests for the nightly dispatcher | a stand-in `gh` and a temporary folder |

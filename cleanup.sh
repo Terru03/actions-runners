@@ -18,7 +18,17 @@
 #     whose runtime is already gone, which nothing can be using.
 #   - never touch a checkout's tracked files or .git in _work, and never a
 #     warm build cache a job used this week: wiping them makes every job
-#     re-clone and recompile from cold. A checkout's ignored output goes (the
+#     re-clone and recompile from cold. One exception, for the .git alone: an
+#     idle runner's checkout whose .git is over FLEET_CLEANUP_GIT_MAX_GB (2)
+#     AND in more than FLEET_CLEANUP_GIT_MAX_PACKS (300) packs goes whole, and
+#     the next actions/checkout clones it again. There the clone is the cheap
+#     side: every fetch into a partial clone (blob:none) adds packs and
+#     gc.auto=0 means nothing ever joins them, so on ultra (2026-12-21) one
+#     homelake runner held 963 packs, 10.7 GB, for 0.33 GB of objects, five
+#     held 24 GB, and the disk was under the admission floor. Both limits must
+#     be passed: a repo that is simply big arrives in a few packs and stays.
+#     Never repack or gc one instead (see "Checkouts whose .git" below).
+#     A checkout's ignored output goes (the
 #     next actions/checkout deletes it anyway); warm caches (everything beside
 #     the checkout in _work/<repo>/: DerivedData-*, spm-*, venvs, …) go after
 #     FLEET_CLEANUP_RUNNER_CACHE_DAYS without use, or all of an idle runner's
@@ -63,6 +73,13 @@ DERIVED_AGE_DAYS=7
 # without a build reading them means the next one rebuilds anyway.
 RUNNER_CACHE_DAYS="${FLEET_CLEANUP_RUNNER_CACHE_DAYS:-7}"
 case "$RUNNER_CACHE_DAYS" in '' | *[!0-9]*) RUNNER_CACHE_DAYS=7 ;; esac
+# A checkout whose .git is over this many GB in more than this many packs is
+# removed for a fresh clone (see the header). FLEET_CLEANUP_GIT_MAX_GB=0 turns
+# that off.
+GIT_MAX_GB="${FLEET_CLEANUP_GIT_MAX_GB:-2}"
+case "$GIT_MAX_GB" in '' | *[!0-9]*) GIT_MAX_GB=2 ;; esac
+GIT_MAX_PACKS="${FLEET_CLEANUP_GIT_MAX_PACKS:-300}"
+case "$GIT_MAX_PACKS" in '' | *[!0-9]*) GIT_MAX_PACKS=300 ;; esac
 # Runner _diag logs (Runner_*.log, Worker_*.log). Five days keeps a week's
 # incidents readable; at 14 they were 13.6 GB across ultra's runners
 # (2026-11-05).
@@ -1122,6 +1139,81 @@ done
 say "    ${n} directories"
 
 # ---------------------------------------------------------------------------
+# Checkouts whose .git has outgrown its repository (the numbers are in the
+# header). The one folder _work/<repo>/<repo> goes; the warm caches beside it
+# (DerivedData-*, spm-*, venvs) stay, so the next job pays for a clone and not
+# for a cold build.
+#
+# Do not "fix" this with `git repack -a -d` or `git gc`. These are shallow
+# partial clones, and on 2026-12-21 a repack dropped commits from them: two of
+# five could no longer fetch full history ("error: Could not read <sha>", and
+# "BUG: builtin/pack-objects.c: should_include_obj"), while `git fsck` still
+# reported nothing wrong.
+#
+# Counting packs is one directory listing, so the size (du) is asked only of a
+# checkout that has too many, and before admission's mutex is taken.
+# ---------------------------------------------------------------------------
+# git_outgrown CHECKOUT: 0 when both limits are passed, and GIT_WHY says by
+# how much. Only a checkout with its own .git directory, never a link.
+GIT_WHY=""
+git_outgrown() {
+  local git="$1/.git" packs kb
+  GIT_WHY=""
+  [ "$GIT_MAX_GB" -gt 0 ] || return 1
+  [ -d "$git" ] && [ ! -L "$git" ] && [ ! -L "$1" ] || return 1
+  packs="$(find "$git/objects/pack" -maxdepth 1 -name '*.pack' 2>/dev/null | wc -l | tr -d ' ')"
+  [ "${packs:-0}" -gt "$GIT_MAX_PACKS" ] || return 1
+  kb="$(du_kb "$git")"
+  [ "$kb" -gt $((10#$GIT_MAX_GB * 1048576)) ] || return 1
+  GIT_WHY=".git is $((kb / 1024)) MB in ${packs} packs; the next job clones it fresh"
+  return 0
+}
+# What this step took, or in a dry run would: the next step leaves these out.
+OUTGROWN="
+"
+if [ "$GIT_MAX_GB" -gt 0 ]; then
+  say "==> checkouts whose .git outgrew the repo (over ${GIT_MAX_GB} GB in more than ${GIT_MAX_PACKS} packs)"
+  if command -v wt_trash >/dev/null 2>&1; then
+    WT_N=0
+    WT_KB=0
+    WT_LINES=""
+    WT_DEFER_DU=1
+    for d in "$ROOT"/*/; do
+      d="${d%/}"
+      [ -f "$d/.runner" ] && [ -d "$d/_work" ] || continue
+      name="$(runner_name "$d")"
+      building "$name" && continue
+      for ws in "$d"/_work/*/; do
+        ws="${ws%/}"
+        case "${ws##*/}" in _*) continue ;; esac
+        co="$ws/${ws##*/}"
+        git_outgrown "$co" || continue
+        if ! idle_now "$d" "$name"; then
+          wt_say "skipped ${co#"$ROOT"/}: $NOW_WHY"
+          continue
+        fi
+        WT_GUARD=work_lock_ok
+        WT_HALTED=0
+        wt_trash "$co" "$GIT_WHY"
+        WT_GUARD=""
+        work_unlock
+        if [ "$WT_HALTED" = 1 ]; then
+          wt_say "left ${co#"$ROOT"/}: admission's mutex was taken or held too long; the next pass tries again"
+        else
+          OUTGROWN="${OUTGROWN}${co}
+"
+        fi
+      done
+    done
+    wt_measure_deferred
+    printf '%s' "$WT_LINES"
+    say "    ${WT_N} checkouts, $((WT_KB / 1024)) MB"
+  else
+    say "    (hooks/work-trim.sh missing)"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
 # Each idle runner's _work/<repo>/ (hooks/work-trim.sh, which the
 # job-completed hook also runs on the job's own workspace). Two things:
 #   - the checkout's ignored output (build/, node_modules, test output), which
@@ -1156,7 +1248,12 @@ if command -v wt_cache_trim >/dev/null 2>&1; then
     for ws in "$d"/_work/*/; do
       ws="${ws%/}"
       case "${ws##*/}" in _*) continue ;; esac
-      wt_checkout_trim "$ws/${ws##*/}"
+      case "$OUTGROWN" in
+        *"
+$ws/${ws##*/}
+"*) ;; # the step above has it
+        *) wt_checkout_trim "$ws/${ws##*/}" ;;
+      esac
       wt_cache_trim "$ws" "$PRESSURE"
     done
     WT_GUARD=""

@@ -38,6 +38,16 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **`cleanup.sh` removes a checkout whose `.git` has grown far past its
+  repository.** CI checkouts are partial clones (`blob:none`) with `gc.auto=0`,
+  so every job adds packs and nothing joins them. On ultra (2026-12-21) one idle
+  homelake runner held 963 packs, 10.7 GB, for 0.33 GB of objects, five held
+  about 24 GB, and the disk fell to 43 GB, under the admission floor. When a
+  runner is idle and its checkout's `.git` is over `FLEET_CLEANUP_GIT_MAX_GB`
+  (2) and in more than `FLEET_CLEANUP_GIT_MAX_PACKS` (300) packs, that one
+  folder goes and the next job clones it fresh; the warm caches beside it stay.
+  It does not repack: `git repack -a -d` dropped commits from these shallow
+  partial clones. `FLEET_CLEANUP_GIT_MAX_GB=0` turns it off.
 - **A cancelled job's web servers no longer run on for days.** Playwright starts
   its `webServer` processes detached; a run that is SIGKILLed leaves them with
   launchd, and the runner's own orphan scan, which would have found them, is
