@@ -27,6 +27,15 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Added
 
+- **`cleanup.sh` can remove the empty folders tests leave in the temp folder.**
+  macOS deletes temp files unused for three days but keeps their folders until a
+  restart: after nine days two hosts held 57,000 and 82,000 items.
+  `FLEET_CLEANUP_TMP_NAMES` lists the names this host's suites leave; empty, the
+  default, the step is off. A folder goes when it holds no file, is unchanged for
+  `FLEET_CLEANUP_TMP_DAYS` (4) days and no process has it open or names it; rmdir
+  does it, so no file can go. `scripts/temp-leftovers.py --names "..."` alone is
+  a dry run with counts by name.
+
 - **`cockpit speed` shows the wait before a runner takes a job.** The speed
   measures counted only the admission lanes, which start after a runner took
   the job; a label too few runners carry queued before that and never showed.

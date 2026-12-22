@@ -29,7 +29,8 @@ setup() {
   cp "$HERE/cleanup.sh" "$T/"
   cp "$HERE/hooks/free-disk.sh" "$HERE/hooks/emulator-control.sh" "$HERE/hooks/work-trim.sh" \
     "$HERE/hooks/common.sh" "$T/hooks/"
-  mkdir -p "$T/tmp"
+  mkdir -p "$T/tmp" "$T/scripts"
+  cp "$HERE/scripts/temp-leftovers.py" "$T/scripts/"
   for r in web android ios; do
     mkdir -p "$T/$r/_work/_tool/ms-playwright/chromium" "$T/$r/_diag"
     printf '{"agentName":"RL-%s","gitHubUrl":"https://github.com/acme/%s"}' "$r" "$r" > "$T/$r/.runner"
@@ -710,6 +711,73 @@ clean --apply > "$T/out"
 ok "removed the day-old runtime" "$(gone "$T/tmp/robolectric-nativeruntime111")" "removed"
 ok "kept one a test may be using" "$(gone "$T/tmp/robolectric-nativeruntime222")" "kept"
 ok "never touched anything else in the temp folder" "$(gone "$T/tmp/other-old")" "kept"
+
+echo "== test leftovers leave the temp folder: named, old, empty, nobody's =="
+setup 94
+echo 120 > "$T/free"
+echo 1 > "$T/.cleanup-last-full"
+L="$T/tmp"
+mkdir -p "$L/app-test-old/deep" "$L/app-test-fresh-inside/deep" "$L/app-test-new" "$L/app-test-open" \
+  "$L/app-test-named" "$L/app-test-locked/ro" "$L/tmpaaaaaaaa/fixtures" "$L/tmpbbbbbbbb/other" "$L/tmpcccccccc" \
+  "$L/com.apple.thing" "$L/somebody-else" "$L/app-test-file/deep"
+echo x > "$L/app-test-file/deep/file"
+mkdir -p "$L/app-test-locked/ro/deep"
+chmod 500 "$L/app-test-locked/ro"
+echo keep > "$T/outside"
+ln -s "$T/outside" "$L/app-test-link"
+# A ctime cannot be set, so this script's clock moves instead: ten days on, only
+# what is dated ahead of today is recent.
+REAL_PY="$(command -v python3)"
+cat > "$T/later.py" <<'PY'
+import os, runpy, sys, time
+now, later = time.time, float(os.environ.get("TEST_LATER", "0")) * 86400
+time.time = lambda: now() + later
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name="__main__")
+PY
+cat > "$T/bin/python3" <<EOF
+#!/usr/bin/env bash
+case "\$1" in */temp-leftovers.py) exec "$REAL_PY" "$T/later.py" "\$@" ;; esac
+exec "$REAL_PY" "\$@"
+EOF
+chmod +x "$T/bin/python3"
+AHEAD="$(date -r $(( $(date +%s) + 9 * 86400 )) +%Y%m%d%H%M)"
+touch -t "$AHEAD" "$L/app-test-fresh-inside/deep" "$L/app-test-new"
+( cd "$L/app-test-open" && exec sleep 300 > /dev/null 2>&1 ) & HOLD=$!
+bash -c 'sleep 300; :' "$L/app-test-named" < /dev/null > /dev/null 2>&1 & NAMED=$!
+left() { find "$L" -mindepth 1 -maxdepth 1 | wc -l | tr -d ' '; }
+export TEST_LATER=10
+clean --apply > "$T/out"
+ok "no names set removes nothing" "$(left)" "13"
+ok "...and says it is off" "$(grep -c 'off: FLEET_CLEANUP_TMP_NAMES is not set' "$T/out")" "1"
+export FLEET_CLEANUP_TMP_NAMES="app-test-* tmp????????/fixtures tmp????????/"
+clean > "$T/out"
+ok "a dry run removes nothing" "$(left)" "13"
+ok "...and says how many it would" "$(grep -c 'would remove 4 empty folders of 13 items' "$T/out")" "1"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$T/bin/lsof"
+chmod +x "$T/bin/lsof"
+clean --apply > "$T/out"
+ok "an lsof that does not answer changes nothing" "$(left)" "13"
+ok "...and says so" "$(grep -c 'changing nothing: could not read which files are open' "$T/out")" "1"
+rm -f "$T/bin/lsof"
+FLEET_CLEANUP_TMP_NAMES="*" clean --apply > "$T/out" 2>&1
+ok "a pattern as wide as the system's folders is refused" "$(left) $(grep -c 'refusing the pattern' "$T/out")" "13 1"
+clean --apply > "$T/out"
+ok "removed an old one" "$(gone "$L/app-test-old")" "removed"
+ok "removed one with a read-only folder" "$(gone "$L/app-test-locked")" "removed"
+ok "kept a link, and what it points at" \
+  "$([ -L "$L/app-test-link" ] && echo kept || echo removed) $(cat "$T/outside")" "kept keep"
+ok "kept an old one with a file in it" "$(gone "$L/app-test-file/deep/file")" "kept"
+ok "kept a new one" "$(gone "$L/app-test-new")" "kept"
+ok "kept an old one with something new deep inside" "$(gone "$L/app-test-fresh-inside")" "kept"
+ok "kept one a process works in" "$(gone "$L/app-test-open")" "kept"
+ok "kept one a process names" "$(gone "$L/app-test-named")" "kept"
+ok "removed a plain tmp folder that holds what the pattern says" "$(gone "$L/tmpaaaaaaaa")" "removed"
+ok "removed an empty plain tmp folder" "$(gone "$L/tmpcccccccc")" "removed"
+ok "kept a plain tmp folder that holds something else" "$(gone "$L/tmpbbbbbbbb")" "kept"
+ok "never touched a name it was not given" "$(gone "$L/com.apple.thing") $(gone "$L/somebody-else")" "kept kept"
+kill "$HOLD" "$NAMED" 2>/dev/null
+unset FLEET_CLEANUP_TMP_NAMES TEST_LATER
 
 echo "== a runner whose job starts after the busy list is read keeps its work tree =="
 # ultra, 2026-11-23: aliquant-4 was held by admission when the pass began, so

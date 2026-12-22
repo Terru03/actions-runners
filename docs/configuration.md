@@ -91,7 +91,9 @@ Used by `cleanup.sh` and `cleanupctl.sh`. See
 | `FLEET_CLEANUP_WARDEN` | `warden` | Load Warden's CLI. A device `warden status --json` names is kept; a warden that does not answer stops the simulator pass. Empty skips the check. |
 | `FLEET_CLEANUP_LAB_DEVICES_URL` | `http://127.0.0.1:8789/api/devices` | The Fleet Runner device registry. A device it lists is kept; a registry that does not answer stops the simulator pass. Set it empty on a host without Fleet Runner. |
 | `FLEET_CLEANUP_DIAG_DAYS` | `5` | Delete runner `_diag` logs older than this. |
-| `FLEET_CLEANUP_TMPDIR` | the user's temp folder | Where Robolectric's unpacked native runtimes (`robolectric-*`) are removed once a day old. |
+| `FLEET_CLEANUP_TMPDIR` | the user's temp folder | Where Robolectric's unpacked native runtimes (`robolectric-*`) are removed once a day old, and the empty test folders named below. |
+| `FLEET_CLEANUP_TMP_NAMES` | (none: off) | Space-separated shell patterns of the folders this host's test suites leave in the temp folder. Only a folder with no file in it goes (macOS has deleted the files by then). `name/child` matches only a folder that holds `child`, and `name/` only one that holds nothing at all: for names any tool could have made, such as `tmp????????`. Try a list with `scripts/temp-leftovers.py --names "..."` first; it removes nothing without `--apply`. |
+| `FLEET_CLEANUP_TMP_DAYS` | `4` | ...and only once the folder and every folder inside it is unchanged for this many days, with no process holding it open or naming it. |
 | `FLEET_CLEANUP_SIM_PRESSURE_GB` | `1` | ...and past this under pressure. |
 | `FLEET_CLEANUP_FULL_EVERY_S` | `86400` | `--auto` runs a full pass at least this often. |
 | `FLEET_CLEANUP_AVD_KEEP_DAYS` | `14` | Keep a runner's quick-boot snapshot AVD (`ci-<runner>-a<api>-<target>-<profile>`, the kit's `emulator_snapshot`) until it has gone this long without a boot. |

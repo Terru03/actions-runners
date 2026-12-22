@@ -108,6 +108,12 @@ SIM_LAB_URL="${FLEET_CLEANUP_LAB_DEVICES_URL-http://127.0.0.1:8789/api/devices}"
 # 2026-11-05. One a day old belongs to no running test.
 TMP_DIR="${FLEET_CLEANUP_TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)}"
 [ -d "$TMP_DIR" ] || TMP_DIR="${TMPDIR:-/tmp}"
+# Empty folders test suites left in the temp folder, by name (macOS deletes the
+# files in them, never the folders; scripts/temp-leftovers.py has the rules). Empty, the default, removes nothing: which names are a test's is
+# this host's to say.
+TMP_NAMES="${FLEET_CLEANUP_TMP_NAMES:-}"
+TMP_DAYS="${FLEET_CLEANUP_TMP_DAYS:-4}"
+case "$TMP_DAYS" in '' | *[!0-9]*) TMP_DAYS=4 ;; esac
 # Crash reports from Apple's own simulator daemons. iOS 27.0's trap by the
 # hundred in headless CI devices (ultra, 2026-10-30: 1,332 reports, ~150 a
 # day) and bury anything that matters.
@@ -866,6 +872,19 @@ while IFS= read -r f; do
   n=$((n + 1))
 done < <(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -name 'robolectric-*' -mmin +1440 2>/dev/null)
 say "    ${n} directories"
+
+# ---------------------------------------------------------------------------
+# What test suites left in the temp folder. Not host_idle: an item a running job
+# made is days too young, and one held open is kept.
+# ---------------------------------------------------------------------------
+say "==> empty test folders in the temp folder, untouched for ${TMP_DAYS} days"
+if [ -z "$TMP_NAMES" ]; then
+  say "    (off: FLEET_CLEANUP_TMP_NAMES is not set)"
+elif [ -f "$HERE/scripts/temp-leftovers.py" ]; then
+  set -- --dir "$TMP_DIR" --names "$TMP_NAMES" --days "$TMP_DAYS"
+  [ "$APPLY" = "1" ] && set -- "$@" --apply
+  python3 "$HERE/scripts/temp-leftovers.py" "$@"
+fi
 
 # ---------------------------------------------------------------------------
 # Superseded runner versions. The runner self-updates into bin.<version> and

@@ -50,6 +50,7 @@ without `--repair` — have no `--apply` because there is nothing to guard.
 | `scripts/check-docs.sh` | Verify the docs are internally consistent | read-only |
 | `scripts/test-drain.sh` | Shell tests for drain and resume | runs against a temporary fleet |
 | `scripts/test-ephemeral.sh` | Shell tests for the ephemeral reaper | runs against a temporary fleet |
+| `scripts/temp-leftovers.py` | Count or remove the empty folders test suites left in the temp folder, by name | **yes** with `--apply` (rmdir only; a dry run without it) |
 | `scripts/test-cleanup.sh` | Shell tests for disk cleanup | runs against a temporary fleet |
 | `scripts/test-health.sh` | Shell tests for `health.sh` | runs against a temporary fleet |
 | `scripts/test-ps-shim.sh` | Shell tests for `shims/ps` and its installer | a temporary PATH directory |
@@ -1297,6 +1298,31 @@ than a copy of its logic. Most of the assertions are about refusals — that a
 busy runner is not interrupted, that `health.sh --repair` does not revive a
 drained runner, that `../escape` and `a/b` are rejected. Exits non-zero if any
 test fails.
+
+### `scripts/temp-leftovers.py`
+
+Counts the empty folders test suites left in the user's temp folder, or removes
+them with `--apply`. `cleanup.sh` runs it in its full pass when
+`FLEET_CLEANUP_TMP_NAMES` is set.
+Source: [`scripts/temp-leftovers.py`](https://github.com/addisdev/actions-runners/blob/main/scripts/temp-leftovers.py).
+
+```bash
+scripts/temp-leftovers.py --names "myapp-test-* tmp????????/fixtures"   # dry run
+scripts/temp-leftovers.py --names "..." --list names.txt                # and write every name
+scripts/temp-leftovers.py --names "..." --apply                         # remove them
+```
+
+| Flag | |
+|---|---|
+| `--names` | Required. Space-separated shell patterns. `name/child` matches only a folder that holds `child`; `name/` only one that holds nothing. |
+| `--days` | Unchanged for this many days. Default 4, at least 1. |
+| `--list` | Write the names that qualify, with the day each was made, to a file. |
+| `--dir` | Another folder than the user's temp folder. |
+| `--apply` | Remove them. |
+
+It refuses a pattern that would match the system's own folders, keeps a folder
+with any file in it or one a process has open or names, and removes nothing when
+`lsof` or `ps` does not answer.
 
 ### `scripts/test-cleanup.sh`
 
