@@ -1009,9 +1009,22 @@ start_bg l-2
 wait_for "1" "events held" 10
 ok "short max reads as the light limit" "$(field "$(row l-2 held)" light_limit)" "1"
 ok "...and holds" "$(field "$(row l-2 held)" reason)" "1 light job(s) already running, at the light limit of 1"
-echo 'FLEET_ADMIT_LIGHT_MAX_CONCURRENT=3' >> "$ROOT/fleet.env"
-start l-3
-ok "the new name wins over the alias" "$(field "$(row l-3 admitted)" light_limit)" "3"
+end_jobs
+# A fresh case, both names set before any job starts. Adding the new name while
+# l-2 waited left l-2 on the old limit and the next job behind it in the line, so
+# both ran to the same 30 s bound, and whichever got there first decided the
+# result (GitHub-hosted macOS runner, run 51636124500).
+setup enforce 10 30 1
+{
+  echo 'FLEET_ADMIT_LANES=enforce'
+  echo 'FLEET_ADMIT_SHORT_MAX_CONCURRENT=1'
+  echo 'FLEET_ADMIT_LIGHT_MAX_CONCURRENT=3'
+  echo 'FLEET_ADMIT_LIGHT_PATTERNS="*:*"'
+} >> "$ROOT/fleet.env"
+start_bg l-1
+wait_for "1" "events admitted" 10
+start l-2
+ok "the new name wins over the alias" "$(field "$(row l-2 admitted)" light_limit)" "3"
 end_jobs
 
 echo "== lanes observe: the single lane decides, the lanes are recorded =="
