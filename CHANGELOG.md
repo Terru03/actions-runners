@@ -42,7 +42,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   New measure "Hours queued before a runner took the job" (self-hosted
   `jobs.queued_ms`, no target yet) and a `runnerQueue` block by the labels jobs
   asked for. From 2026-12-02 to 12-06 it read 849 hours queued for 568 run,
-  291 of them on HomeLake's one-runner `homelake` label (CI speed plan, audit
+  291 of them on Northwind's one-runner `northwind` label (CI speed plan, audit
   A2).
 
 ### Fixed
@@ -51,7 +51,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   hides its light jobs.** The run stood in the controller's queue with its first
   queued job's labels. When that job could only run on the standby host, the
   run's other jobs got no slot on the primary, however empty its light lane:
-  53 of jerv's jobs waited over ten minutes that way in two weeks. A run now has
+  53 of contoso's jobs waited over ten minutes that way in two weeks. A run now has
   one queue entry per label set, each with its own lanes and cause.
 
 - **A job behind parked runners no longer waits for hours while newer jobs
@@ -67,7 +67,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 - **`cleanup.sh` removes a checkout whose `.git` has grown far past its
   repository.** CI checkouts are partial clones (`blob:none`) with `gc.auto=0`,
   so every job adds packs and nothing joins them. On ultra (2026-12-21) one idle
-  homelake runner held 963 packs, 10.7 GB, for 0.33 GB of objects, five held
+  northwind runner held 963 packs, 10.7 GB, for 0.33 GB of objects, five held
   about 24 GB, and the disk fell to 43 GB, under the admission floor. When a
   runner is idle and its checkout's `.git` is over `FLEET_CLEANUP_GIT_MAX_GB`
   (2) and in more than `FLEET_CLEANUP_GIT_MAX_PACKS` (300) packs, that one
@@ -77,7 +77,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 - **A cancelled job's web servers no longer run on for days.** Playwright starts
   its `webServer` processes detached; a run that is SIGKILLed leaves them with
   launchd, and the runner's own orphan scan, which would have found them, is
-  answered by `shims/ps`. On ultra a Jerv web e2e job cancelled on 2026-12-17
+  answered by `shims/ps`. On ultra a Contoso web e2e job cancelled on 2026-12-17
   left two `wrangler dev` trees and a stub API; three days later one `workerd`
   held 5 GB. `hooks/proc-reap.sh` now stops what a finished job left in its
   runner's `_work`: as the job ends, before the next one starts, and on every
@@ -104,7 +104,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 - **fleetd's event loop, fourth pass: the stalls left after #173.** A
   profile on forge at load 25-40 and the stall log since the 12-13 restart
   named three: the test-outcome import inserted a whole Playwright run
-  (2,000-2,900 records from one homelake web job) in one transaction, held
+  (2,000-2,900 records from one northwind web job) in one transaction, held
   1.1-1.2 s, and now goes in chunks of 400 with the loop let go between them;
   the hourly forecast score read 60 days of jobs on the main thread (350-630
   ms) and now runs on the read worker (`lib/forecast-score.js`), with only its
@@ -186,7 +186,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   `python` jobs (run 48988873973, a 70 s job) lost three attempts to their
   30-minute `timeout-minutes`, two of them let in 200 s past a budget of 1572 s.
   Two causes, both in the hook. The cap of `FLEET_ADMIT_BUDGET_OVER_MAX` jobs
-  past the limits counted every slot marked `over=budget`, including homelake's
+  past the limits counted every slot marked `over=budget`, including northwind's
   `web`, let in an hour before and now inside the limit: a marked slot now
   counts only while the lane or host is that far over. And fleetd stalls for
   20-40 s about once a minute, longer than the hook's 3 s call to
@@ -203,7 +203,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   but the listener accepts a job a second or two before it starts a worker, and
   with a backlog the next job arrives as the last one ends. GitHub then failed
   the job ten minutes later as "lost communication with the server": three
-  HomeLake jobs in an hour on 2026-12-12, while ultra's disk crossed its floor.
+  Northwind jobs in an hour on 2026-12-12, while ultra's disk crossed its floor.
   `scripts/stop-idle-runner.sh` freezes the listener, reads its log for a job in
   hand, and stops it only if there is none.
 
@@ -320,8 +320,8 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   checks exact `repo:job` entries (no `*`, `?` or `[`) before wildcards:
   exact heavy, exact light, wildcard heavy, wildcard light, then the
   dashboard's history. Until now the heavy list (`*:test`, `*:e2e`,
-  `*:release*`) won outright, so light pins such as `waiting-board:test`,
-  `kitproof:e2e` or `jerv:release-event` did nothing and those 30-second jobs
+  `*:release*`) won outright, so light pins such as `notice-board:test`,
+  `tailspin:e2e` or `contoso:release-event` did nothing and those 30-second jobs
   queued for a heavy slot. Two exact entries for the same job still go heavy
   first (CI speed plan S1).
 
@@ -399,9 +399,9 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 - **A signing runner is its own role, not configuration drift.** `apple-release`
   (the build hosts' signing runners) and `release` (the Launch Kit's default
   `runs_on`) are now role labels beside `ci` and `ui-web`. From about 21:43Z on
-  12-01 forge-homelake-release [apple-release,xcode-27] was grouped with
-  forge-homelake [handoff,homelake] and raised a false label-mismatch for
-  addisdev/homelake. Sizing, the duplicate action and the queue cause read the
+  12-01 forge-northwind-release [apple-release,xcode-27] was grouped with
+  forge-northwind [handoff,northwind] and raised a false label-mismatch for
+  addisdev/northwind. Sizing, the duplicate action and the queue cause read the
   same roles, so a signing runner no longer counts as capacity for CI jobs.
   Tiers still sheds signing runners with the build lane: their jobs are heavy
   (`*:release*`), so a full lane would hold them in the hook anyway.
@@ -429,7 +429,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   sweep restarted all 60 forge and 80 ultra runners; a restarted listener meets
   "A session for this runner already exists" and stays offline a minute or
   two, so the next sweep restarted them again, until 03:29Z. 16 jobs lost
-  contact mid-step, aliquant PR #158 among them. Now a runner with a
+  contact mid-step, fabrikam PR #158 among them. Now a runner with a
   `Runner.Worker` under its directory is never stopped (checked again right
   before the stop), a runner restarted for "offline" gets
   `FLEET_HEALTH_RESTART_COOLDOWN_S` (600) to reconnect, and when
@@ -451,7 +451,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 - **`cleanup.sh` no longer trims a runner whose job started during the pass.**
   The busy list was read once, at the start of a pass that takes minutes, and a
   runner held by admission counts as idle there. On 2026-11-23 ultra's
-  aliquant-4 was held when the 19:51 pass began; the hold lifted at 00:51:37Z,
+  fabrikam-4 was held when the 19:51 pass began; the hold lifted at 00:51:37Z,
   `npm ci` started, and the work-tree trim moved `web/app/node_modules`
   (295 MB) out from under it: 2,136 `TAR_ENTRY_ERROR ENOENT` lines, npm still
   exited 0, `node_modules/.bin/playwright` was missing and the e2e job failed
@@ -467,19 +467,19 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   state.** A renamed repo answers GitHub's runner list under its old name too, so
   a runner whose `.runner` still names the old repo is listed under both. On
   2026-11-24 ultra's social runners (`.runner`: `addisdev/social`, repo now
-  `addisdev/taylab-social`) were parked by the night cap, but the copies listed
+  `addisdev/social-hub`) were parked by the night cap, but the copies listed
   under the new name came through as "elsewhere" runners with no drain state and
   a launchd state guessed from `offline`: `queue_events` has 87 runner-down rows
-  for taylab-social 03:01–03:50Z while the same runs read night-cap under
+  for social-hub 03:01–03:50Z while the same runs read night-cap under
   `addisdev/social`. An elsewhere entry with the same GitHub runner id as a local
   runner now carries `sameAs` and the local runner's host-side state (launchd,
   drain, Worker), which `buildFleetRunners` uses in place of the guess.
 - **Runner-down needs the host to agree with GitHub.** On 2026-11-24 from ~02:30Z
-  GitHub's runner list called ultra-homelake-2..-5 `offline busy=false` while
-  homelake-2's `_diag` logged "Successfully renew job" every minute and five
-  homelake runs were building; fleetd's own `runner_events` show the same runners
+  GitHub's runner list called ultra-northwind-2..-5 `offline busy=false` while
+  northwind-2's `_diag` logged "Successfully renew job" every minute and five
+  northwind runs were building; fleetd's own `runner_events` show the same runners
   flipping busy → offline idle → online busy every few minutes. In the tick the
-  night cap opened (03:00:36Z) every queued homelake run read runner-down (high),
+  night cap opened (03:00:36Z) every queued northwind run read runner-down (high),
   "will not start on its own → Run health.sh --repair", and `wait_for_checks`
   returned `pointless`. A runner GitHub calls offline whose launchd job is
   running now counts as online when the host shows it alive: its `Runner.Worker`
@@ -498,7 +498,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 - **A job no runner ever claimed records no build time.** GitHub fills in
   `started_at` (a copy of `created_at`) and `completed_at` for a job cancelled
   while still queued, so fleetd stored the whole queue wait as `duration_ms`. On
-  ultra that was 3,655 rows and 4,740 "build hours" of pure waiting; homelake's
+  ultra that was 3,655 rows and 4,740 "build hours" of pure waiting; northwind's
   `stitch` showed 131 build-hours in 14 days of which 129.8 were jobs cancelled
   in the queue by a newer run. A completed job with no runner now leaves the
   queue when it completes: the wait is `queued_ms`, `duration_ms` is 0, and
@@ -506,15 +506,15 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   still holds for the forecast and the simulator. Stored rows are corrected in
   place on start (`correctUnrunJobs`, idempotent, count kept in `meta`):
   nothing is lost because GitHub's `started_at` for these jobs equals
-  `created_at`, and every reader (the dashboard, the HomeLake lake's
+  `created_at`, and every reader (the dashboard, the Northwind lake's
   `fct_ci_job`, ad-hoc build-hour queries) gets the right number without a flag.
 - **Simulator cleanup never shuts down a simulator a job is still using.** When
   the last runner matching `FLEET_SIMULATOR_RUNNERS` finished, the hook shut down
   every simulator booted since its baseline, including ones that runners outside
   the patterns were testing on. On ultra on 2026-11-12, each of four
-  `greenfolio-ios` job ends (21:09:44, 21:14:52, 21:29:21, 21:43:29 UTC) shut
-  down homelake's agent-shots simulator mid-test within a second ("Test crashed
-  with signal term"), and Jerv's UI suite twice. A device a live host process
+  `adventure-ios` job ends (21:09:44, 21:14:52, 21:29:21, 21:43:29 UTC) shut
+  down northwind's agent-shots simulator mid-test within a second ("Test crashed
+  with signal term"), and Contoso's UI suite twice. A device a live host process
   outside it still names (`xcodebuild -destination id=…`) is now kept: the rule
   `cleanup.sh`'s stray pass already used.
 
@@ -529,13 +529,13 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 - **fleetd can cancel queued runs of merged or closed PRs.** GitHub leaves a
   PR's queued runs in place when the PR closes, and a later push that misses
-  the workflow's `paths:` filter never supersedes them: on 2026-11-23 homelake
+  the workflow's `paths:` filter never supersedes them: on 2026-11-23 northwind
   had six `Public mirror (dry run)` runs queued for PRs merged hours before. The
   closed-PR sweep (`lib/pr-sweep.js`) runs on the fast loop every five minutes
   and cancels a run only if it is `queued`, from a `pull_request` event, in an
   allow-listed repo, every PR on its head branch is closed, and it was
   triggered before the PR closed. A cancel that leaves the run still `queued`
-  20 s later (as seven homelake runs waiting on a self-hosted runner did) is
+  20 s later (as seven northwind runs waiting on a self-hosted runner did) is
   followed by force-cancel, never for a run that has started. Each cancel is logged to the action log and
   `/api/timeline` (`sweeps`); `/api/sweeps/closed-prs` shows the last pass.
   Off by default (`sweepClosedPr`), a dry run once on (`sweepClosedPrDryRun`),
@@ -594,8 +594,8 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   (admission floor + 20 GB) the warm caches beside the checkout
   (`DerivedData-*`, `venvs`, `venv-kit-*`, `duckdb-native-work`, …) go too.
   Renamed into `.work-trash/` and deleted detached, so a job's completion waits
-  a second, not the deletion. On ultra (2026-11-05) a homelake runner's
-  `_work/homelake` was 11 GB for a 1.4 GB checkout, and a busy night went from
+  a second, not the deletion. On ultra (2026-11-05) a northwind runner's
+  `_work/northwind` was 11 GB for a 1.4 GB checkout, and a busy night went from
   80 to 59 GB free in 40 minutes, faster than the 15-minute cleanup tick.
   `FLEET_WORK_TRIM=0` turns it off; `FLEET_WORK_TRIM_KEEP` spares named caches.
 - **`cleanup.sh` trims every idle runner's work tree the same way.** Any cache
@@ -655,7 +655,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   off. Light jobs are never held; a failed read holds nothing.
 - **`cleanup.sh` shuts down stray simulators.** A session or tool that boots a
   simulator and walks away left it running for hours (ultra, 2026-10-30: a
-  plain "iPhone 17" ran Jerv for 5 h with nothing attached). On every tick, a
+  plain "iPhone 17" ran Contoso for 5 h with nothing attached). On every tick, a
   simulator whose `launchd_sim` is older than `FLEET_CLEANUP_SIM_STRAY_S`
   (21600) is shut down when no host process outside the device names its id
   and Simulator.app is closed. Shut down only, never erased or deleted.
@@ -680,7 +680,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   that no longer exists still goes.
 - **Orphaned CI emulators are stopped.** android-emulator-runner leaves its
   emulator detached, and a cancelled or timed-out job left it running (ultra,
-  2026-10-23: two greenfolio emulators for 9 h); shims/ps answers the runner's
+  2026-10-23: two adventure emulators for 9 h); shims/ps answers the runner's
   own orphan scan, so nothing stopped them. The job-completed hook now stops an
   emulator left on its runner's AVD (`hooks/emulator-control.sh`), and every
   cleanup tick stops one whose parent is launchd and whose runner runs no job.
@@ -851,10 +851,10 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   runner, so only GitHub itself can convict one. Each sweep logs its direct calls.
 
 - **An account block stops `cockpit wait` only on a repo GitHub is refusing.**
-  2026-10-24: GitHub refused hosted jobs on three private repos (petcam-android,
-  petcam-nvr, enjoyable-languages-site; the account's included minutes were
-  spent), and `cockpit wait taylab-launch-kit --pr 279` and
-  `cockpit wait taylab-agent-kit --pr 21` exited 2 at once, though their
+  2026-10-24: GitHub refused hosted jobs on three private repos (lucerne-android,
+  lucerne-nvr, phrasebook-site; the account's included minutes were
+  spent), and `cockpit wait launch-kit --pr 279` and
+  `cockpit wait agent-kit --pr 21` exited 2 at once, though their
   self-hosted runs were only queued on a busy ultra. The `account-blocked`
   finding now carries `repos` (the repos with refused jobs; a storage quota
   repo is not one), and the wait is pointless only when the target is one of

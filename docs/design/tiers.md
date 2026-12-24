@@ -26,8 +26,8 @@ primary runner, a floor runner, or a runner on a host with no agent, such as
 the Mini's release runners) has the same repo, every one of its labels, and no
 operator drain. Draining it would not send its jobs to the primary; it would
 strand them. Pairing is by label set, not by repo: on 2026-10-19/20
-`ultra-home-agent` (`ci`) was home-agent's only `ci` runner, its "twin" on the
-Mini a `release` runner, and every home-agent PR queued behind the overflow
+`ultra-lamp-agent` (`ci`) was lamp-agent's only `ci` runner, its "twin" on the
+Mini a `release` runner, and every lamp-agent PR queued behind the overflow
 drain until someone resumed it by hand. A sole runner is drained only on a host
 that cannot admit, like the floor. When GitHub does not report a runner's
 labels the controller keeps its last reading rather than guess.
@@ -122,8 +122,8 @@ A runner with no twin used to stay online at the cap ("never strand a repo").
 GitHub then gave it jobs the hook could only hold, and **a held job is in
 progress as far as GitHub is concerned: the hold counts against its
 `timeout-minutes`.** On 2026-10-16 ultra was under its disk floor, so no
-homelake runner had a twin. runner-host's lane sat at its cap of 2, and every
-job its homelake runners took waited in the hook. `release-check` (30 min)
+northwind runner had a twin. runner-host's lane sat at its cap of 2, and every
+job its northwind runners took waited in the hook. `release-check` (30 min)
 timed out after a 26 min hold for a 4 min job, with every step green, and
 `words` (10 min) timed out six times. Of the 94 holds on runner-host that day
 that ended cancelled, 54 had waited 28 min or more.
@@ -286,7 +286,7 @@ the twin serving.
 ### One run, several label sets
 
 Until 2026-12-24 a queued run stood in the queue once, with the labels of its
-first queued job and the lanes of all of them. A jerv run whose first queued job
+first queued job and the lanes of all of them. A contoso run whose first queued job
 asked for `ultra` therefore fitted no runner on forge, and its light `ci` jobs
 got no slot there while forge's `ci` runners sat parked and the light lane had
 room. The reverse could happen too: a runner released into the light lane for a
@@ -298,13 +298,13 @@ runners on forge were doing:
 
 | | Jobs |
 |---|---|
-| Every fitting runner busy, running or held in the hook (homelake 1,331) | 1,668 |
+| Every fitting runner busy, running or held in the hook (northwind 1,331) | 1,668 |
 | No runner on forge carries the job's labels | 798 |
 | A fitting runner parked for over ten minutes | 124 |
 
-Of the 124, 53 were jerv's and hidden this way; most of the others were waiting
+Of the 124, 53 were contoso's and hidden this way; most of the others were waiting
 out a drain of the whole host on 12-13. Replayed over the same two weeks (a
-sample every four minutes), the samples in which a queued light jerv job had a
+sample every four minutes), the samples in which a queued light contoso job had a
 fitting runner on forge that was given to nothing fall from 147 to 13, and in
 the 13 the total was at its cap. Heavy releases are the same, 106 and 106. No
 other repo changes by more than two samples.
@@ -428,8 +428,8 @@ the tier is active.
 window logs one line, and outside it one line per change:
 
 ```
-standby night[enforce]: ultra: at most 2 busy CI runners until 06:00: 2 busy, 0 slot(s), 7 run(s) waiting (1 only ultra can run); drain ultra-jerv-2, drain ultra-aliquant
-standby night[observe]: ...; would drain ultra-jerv-2
+standby night[enforce]: ultra: at most 2 busy CI runners until 06:00: 2 busy, 0 slot(s), 7 run(s) waiting (1 only ultra can run); drain ultra-contoso-2, drain ultra-fabrikam
+standby night[observe]: ...; would drain ultra-contoso-2
 ```
 
 The decision is `tiers.night` on `/api/state` (`hosts`, `slotted`, `actions`),

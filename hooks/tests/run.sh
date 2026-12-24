@@ -1795,7 +1795,7 @@ kill "$LIVE" 2>/dev/null
 end_jobs
 
 echo "== budget: a job let in on its budget that now runs inside the limit does not count =="
-# forge 2026-12-12, run 48988873973: homelake's web, let in on its budget at
+# forge 2026-12-12, run 48988873973: northwind's web, let in on its budget at
 # 17:20, still held one of the two over-budget places at 18:27 though the
 # heavy lane was only one job over. Two agents jobs whose budget was spent
 # waited 200 s more and timeout-minutes ended them. Here the lane is at its

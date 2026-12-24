@@ -243,7 +243,7 @@ export function decide(g, target) {
   if (INFRA.has(v.id)) return { state: 'pointless', reason: `${v.title}: ${v.sentence ?? ''}`.trim(), set };
   // An account block stops a wait only on a repo GitHub is refusing. The
   // fleet's self-hosted runners and public repos go on running through it
-  // (2026-10-24: hosted petcam-* jobs refused, while the kits' self-hosted PR
+  // (2026-10-24: hosted lucerne-* jobs refused, while the kits' self-hosted PR
   // runs were only queued on a busy host and `cockpit wait` gave up on them).
   const blocked = (v.open ?? []).find((o) => o.id === 'account-blocked' && o.blocking === true);
   if (blocked && repoIn(refusedRepos(blocked), target.repo)) {

@@ -413,18 +413,18 @@ test('GET / returns 200 (static index.html)', async () => {
 });
 
 test('GET /artifacts/ serves ~/ci-artifacts read-only, behind the Host check', async () => {
-  const run = join(daemon.dir, 'ci-artifacts', 'homelake', '123-1');
+  const run = join(daemon.dir, 'ci-artifacts', 'northwind', '123-1');
   mkdirSync(run, { recursive: true });
   writeFileSync(join(run, 'shot.png'), 'png');
   const index = await fetch(url('/artifacts/'));
   assert.equal(index.status, 200);
-  assert.match(await index.text(), /href="homelake\/"/);
-  const runPage = await (await fetch(url('/artifacts/homelake/123-1/'))).text();
+  assert.match(await index.text(), /href="northwind\/"/);
+  const runPage = await (await fetch(url('/artifacts/northwind/123-1/'))).text();
   assert.match(runPage, /<img loading="lazy" src="shot\.png"/);
-  const file = await fetch(url('/artifacts/homelake/123-1/shot.png'));
+  const file = await fetch(url('/artifacts/northwind/123-1/shot.png'));
   assert.equal(file.headers.get('content-type'), 'image/png');
   assert.match(file.headers.get('content-security-policy'), /^sandbox/);
-  assert.equal((await fetch(url('/artifacts/homelake/123-1/shot.png'), { method: 'DELETE' })).status, 405);
+  assert.equal((await fetch(url('/artifacts/northwind/123-1/shot.png'), { method: 'DELETE' })).status, 405);
   assert.equal((await fetch(url('/artifacts/%2e%2e/fleet.db'))).status, 404);
   // A rebinding page arrives with its own name in Host.
   const rebound = await new Promise((resolve) => {

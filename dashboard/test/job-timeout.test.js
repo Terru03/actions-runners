@@ -20,7 +20,7 @@ jobs:
   agent:
     uses: ./.github/workflows/_agent.yml
     with:
-      agent: day-agent
+      agent: dusk-agent
       python_timeout: 25
   gate:
     runs-on: [self-hosted, macOS, ci]
@@ -59,17 +59,17 @@ jobs:
 
 describe('job timeouts from the workflow cache', () => {
   test('a job\'s own timeout-minutes, in seconds, by its YAML id', () => {
-    const m = jobTimeouts([file('addisdev/agents', '.github/workflows/ci.yml', CI)], parseYaml);
-    assert.equal(m.get('addisdev/agents').get('kit-library'), 1800);
-    assert.equal(m.get('addisdev/agents').get('gate'), 300);
+    const m = jobTimeouts([file('addisdev/bots', '.github/workflows/ci.yml', CI)], parseYaml);
+    assert.equal(m.get('addisdev/bots').get('kit-library'), 1800);
+    assert.equal(m.get('addisdev/bots').get('gate'), 300);
   });
 
   test('a reusable workflow\'s jobs are filed under the caller, inputs resolved from with: then the default', () => {
     const m = jobTimeouts([
-      file('addisdev/agents', '.github/workflows/ci.yml', CI),
-      file('addisdev/agents', '.github/workflows/_agent.yml', AGENT),
+      file('addisdev/bots', '.github/workflows/ci.yml', CI),
+      file('addisdev/bots', '.github/workflows/_agent.yml', AGENT),
     ], parseYaml);
-    const a = m.get('addisdev/agents');
+    const a = m.get('addisdev/bots');
     assert.equal(a.get('python'), 1500, 'the caller passed 25 (the shorter, beside the file\'s own default 30)');
     assert.equal(a.get('dashboard'), 2700, 'the input default');
     assert.equal(a.has('lint'), false, 'no timeout-minutes: no budget, not GitHub\'s six hours');
@@ -91,10 +91,10 @@ jobs:
       - run: xcodebuild
 `;
     const m = jobTimeouts([
-      file('addisdev/jerv', '.github/workflows/ci.yml', caller),
+      file('addisdev/contoso', '.github/workflows/ci.yml', caller),
       file('addisdev/launch-kit', '.github/workflows/ios.yml', called),
     ], parseYaml);
-    assert.equal(m.get('addisdev/jerv').get('build'), 2400);
+    assert.equal(m.get('addisdev/contoso').get('build'), 2400);
     assert.equal(m.get('addisdev/launch-kit').get('build'), 2400);
   });
 
@@ -116,47 +116,47 @@ jobs:
   });
 
   test('the cached index is rebuilt after its ttl and matches repos without case', () => {
-    let rows = [file('addisdev/agents', '.github/workflows/ci.yml', CI)];
+    let rows = [file('addisdev/bots', '.github/workflows/ci.yml', CI)];
     let t = 0;
     let reads = 0;
     const idx = createJobTimeouts({ files: () => { reads++; return rows; }, parseYaml, now: () => t, ttlMs: 1000 });
-    assert.equal(idx.lookup('AddisDev/Agents', 'kit-library'), 1800);
+    assert.equal(idx.lookup('AddisDev/Bots', 'kit-library'), 1800);
     rows = [];
     t = 500;
-    assert.equal(idx.lookup('addisdev/agents', 'kit-library'), 1800);
+    assert.equal(idx.lookup('addisdev/bots', 'kit-library'), 1800);
     assert.equal(reads, 1);
     t = 1500;
-    assert.equal(idx.lookup('addisdev/agents', 'kit-library'), null);
-    assert.equal(idx.lookup('addisdev/agents', 'nope'), null);
+    assert.equal(idx.lookup('addisdev/bots', 'kit-library'), null);
+    assert.equal(idx.lookup('addisdev/bots', 'nope'), null);
   });
 });
 
 describe('the workflow a job ran under', () => {
-  // homelake, 2026-12-07: ios-ci.yml and android-ci.yml both have an
+  // northwind, 2026-12-07: ios-ci.yml and android-ci.yml both have an
   // `agent-shots` job, 60 and 30 minutes.
   const ios = 'on: push\njobs:\n  agent-shots:\n    runs-on: x\n    timeout-minutes: 60\n    steps:\n      - run: a\n';
   const android = 'on: push\njobs:\n  agent-shots:\n    runs-on: x\n    timeout-minutes: 30\n    steps:\n      - run: a\n';
   const rows = [
-    file('addisdev/homelake', '.github/workflows/ios-ci.yml', ios),
-    file('addisdev/homelake', '.github/workflows/android-ci.yml', android),
-    file('addisdev/agents', '.github/workflows/ci.yml', CI),
-    file('addisdev/agents', '.github/workflows/_agent.yml', AGENT),
+    file('addisdev/northwind', '.github/workflows/ios-ci.yml', ios),
+    file('addisdev/northwind', '.github/workflows/android-ci.yml', android),
+    file('addisdev/bots', '.github/workflows/ci.yml', CI),
+    file('addisdev/bots', '.github/workflows/_agent.yml', AGENT),
   ];
   const idx = createJobTimeouts({ files: () => rows, parseYaml });
 
   test('GITHUB_WORKFLOW_REF picks that file\'s job', () => {
-    assert.equal(idx.lookup('addisdev/homelake', 'agent-shots', 'addisdev/homelake/.github/workflows/ios-ci.yml@refs/pull/9/merge'), 3600);
-    assert.equal(idx.lookup('addisdev/homelake', 'agent-shots', 'addisdev/homelake/.github/workflows/android-ci.yml@refs/heads/main'), 1800);
+    assert.equal(idx.lookup('addisdev/northwind', 'agent-shots', 'addisdev/northwind/.github/workflows/ios-ci.yml@refs/pull/9/merge'), 3600);
+    assert.equal(idx.lookup('addisdev/northwind', 'agent-shots', 'addisdev/northwind/.github/workflows/android-ci.yml@refs/heads/main'), 1800);
   });
 
   test('a reusable workflow\'s job is found under the caller\'s top-level file', () => {
-    assert.equal(idx.lookup('addisdev/agents', 'python', 'addisdev/agents/.github/workflows/ci.yml@refs/heads/x'), 1500);
+    assert.equal(idx.lookup('addisdev/bots', 'python', 'addisdev/bots/.github/workflows/ci.yml@refs/heads/x'), 1500);
   });
 
   test('without it, or with a file that has no such job, the shortest of the repo\'s', () => {
-    assert.equal(idx.lookup('addisdev/homelake', 'agent-shots'), 1800);
-    assert.equal(idx.lookup('addisdev/homelake', 'agent-shots', 'addisdev/homelake/.github/workflows/docs.yml@x'), 1800);
-    assert.equal(idx.lookup('addisdev/homelake', 'agent-shots', 'garbage'), 1800);
+    assert.equal(idx.lookup('addisdev/northwind', 'agent-shots'), 1800);
+    assert.equal(idx.lookup('addisdev/northwind', 'agent-shots', 'addisdev/northwind/.github/workflows/docs.yml@x'), 1800);
+    assert.equal(idx.lookup('addisdev/northwind', 'agent-shots', 'garbage'), 1800);
   });
 
   test('workflowPathOf reads the path out of the ref', () => {

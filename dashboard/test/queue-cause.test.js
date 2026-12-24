@@ -200,7 +200,7 @@ describe('label-mismatch', () => {
 
   test('a signing job on a repo with no signing runner is role-unserved', () => {
     const run = makeActiveRun({ repo: 'testowner/app-ios' });
-    const runner = makeRunner({ labels: ['self-hosted', 'macos', 'arm64', 'homelake'], extraLabels: ['homelake'] });
+    const runner = makeRunner({ labels: ['self-hosted', 'macos', 'arm64', 'northwind'], extraLabels: ['northwind'] });
     const r = classifyQueueCause({
       run,
       runners: [runner],

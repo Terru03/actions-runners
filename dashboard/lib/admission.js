@@ -42,7 +42,7 @@ export const RUNNING_EVENTS = ['admitted', 'timeout', 'observed', 'would-hold'];
 // timeout-minutes, and at GitHub's default of 360 the job is cancelled within
 // a quarter of this bound (a workflow that sets more than 1440 would outlive
 // it, and its hold would only drop out of this summary early). What it catches is a runner whose host went
-// away mid-hold: RL6P9G7WYT-channelsmith-3, from a host retired in October,
+// away mid-hold: OLDMAC01-proseware-3, from a host retired in October,
 // read "held 67d" in every summary. An age, not "is the runner still known":
 // the summary has no runner list, and a known runner whose hook died mid-hold
 // is just as stale. The rows stay in the database.

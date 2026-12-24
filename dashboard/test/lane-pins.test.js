@@ -31,21 +31,21 @@ function jobRuns(db, { repo, job, lane, source, runs }) {
 describe('lanePinFindings', () => {
   test('a heavy job whose p90 is under 90 s with 20 runs is listed; with 19 it is not', () => {
     const db = freshDb();
-    jobRuns(db, { repo: 'addisdev/aliquant', job: 'web', lane: 'heavy', source: 'pattern', runs: Array(20).fill(40) });
-    jobRuns(db, { repo: 'addisdev/jerv', job: 'web', lane: 'heavy', source: 'pattern', runs: Array(19).fill(30) });
-    jobRuns(db, { repo: 'addisdev/homelake', job: 'test', lane: 'heavy', source: 'pattern', runs: [...Array(17).fill(60), 900, 900, 900] });
+    jobRuns(db, { repo: 'addisdev/fabrikam', job: 'web', lane: 'heavy', source: 'pattern', runs: Array(20).fill(40) });
+    jobRuns(db, { repo: 'addisdev/contoso', job: 'web', lane: 'heavy', source: 'pattern', runs: Array(19).fill(30) });
+    jobRuns(db, { repo: 'addisdev/northwind', job: 'test', lane: 'heavy', source: 'pattern', runs: [...Array(17).fill(60), 900, 900, 900] });
     const r = lanePinFindings(db, { now });
-    assert.deepEqual(r.heavyShort.map((x) => x.pattern), ['aliquant:web']);
+    assert.deepEqual(r.heavyShort.map((x) => x.pattern), ['fabrikam:web']);
     assert.equal(r.heavyShort[0].source, 'pattern');
     assert.equal(r.lightLong.length, 0);
   });
 
   test('a light job whose median is over 3 minutes is listed with its source', () => {
     const db = freshDb();
-    jobRuns(db, { repo: 'addisdev/kitproof', job: 'e2e', lane: 'light', source: 'pattern', runs: Array(20).fill(400) });
+    jobRuns(db, { repo: 'addisdev/tailspin', job: 'e2e', lane: 'light', source: 'pattern', runs: Array(20).fill(400) });
     jobRuns(db, { repo: 'addisdev/x', job: 'lint', lane: 'light', source: 'history', runs: Array(20).fill(20) });
     const r = lanePinFindings(db, { now });
-    assert.deepEqual(r.lightLong.map((x) => [x.pattern, x.source, x.p50S]), [['kitproof:e2e', 'pattern', 400]]);
+    assert.deepEqual(r.lightLong.map((x) => [x.pattern, x.source, x.p50S]), [['tailspin:e2e', 'pattern', 400]]);
   });
 
   test('runs outside the window do not count', () => {
@@ -64,14 +64,14 @@ describe('lanePinAlert', () => {
   test('one row naming the repo:job entries to add and remove', () => {
     const a = lanePinAlert({
       checkedAt: now, windowDays: 14,
-      heavyShort: [{ pattern: 'aliquant:web', n: 40, p90S: 36, source: 'pattern' }],
-      lightLong: [{ pattern: 'kitproof:e2e', n: 22, p50S: 400, source: 'pattern' }],
+      heavyShort: [{ pattern: 'fabrikam:web', n: 40, p90S: 36, source: 'pattern' }],
+      lightLong: [{ pattern: 'tailspin:e2e', n: 22, p50S: 400, source: 'pattern' }],
     });
     assert.equal(a.key, 'lanes:pins');
     assert.equal(a.rule, 'lane-pins');
     assert.equal(a.title, '2 jobs in the wrong admission lane');
-    assert.match(a.body, /Add to FLEET_ADMIT_LIGHT_PATTERNS:\n {2}aliquant:web/);
-    assert.match(a.body, /kitproof:e2e: median 6\.7 min, 22 runs, light by pattern \(remove its light pattern\)/);
+    assert.match(a.body, /Add to FLEET_ADMIT_LIGHT_PATTERNS:\n {2}fabrikam:web/);
+    assert.match(a.body, /tailspin:e2e: median 6\.7 min, 22 runs, light by pattern \(remove its light pattern\)/);
   });
 });
 

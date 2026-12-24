@@ -1,9 +1,9 @@
 // "Runner down" needs GitHub and the host to agree.
 //
 // 2026-11-24 ~02:30–03:08Z on ultra: GitHub's runner list called
-// ultra-homelake-2..-5 `offline busy=false` while homelake-2's _diag logged
-// "Successfully renew job" every minute and five homelake runs were building.
-// `cockpit why homelake` read every queued run as "runner down (high); will not
+// ultra-northwind-2..-5 `offline busy=false` while northwind-2's _diag logged
+// "Successfully renew job" every minute and five northwind runs were building.
+// `cockpit why northwind` read every queued run as "runner down (high); will not
 // start on its own → Run health.sh --repair", wait_for_checks returned
 // `pointless`, and the advice would have restarted runners in the middle of
 // other sessions' jobs. At 22:00 EST the night cap then parked the same runners
@@ -25,21 +25,21 @@ import { Alerts } from '../lib/alerts.js';
 import { openDb } from '../lib/db.js';
 import { makeRunner, makeActiveRun } from './fixtures/index.js';
 
-const REPO = 'addisdev/homelake';
+const REPO = 'addisdev/northwind';
 const ULTRA = '__local__';
 const goodCapacity = { ok: true, reasons: [] };
 const fullHost = { ok: false, reasons: ['35 job(s) already running, at the limit of 6 for adding more'] };
 const ciLabels = ['self-hosted', 'macOS', 'ARM64', 'ci'];
 const releaseLabels = ['self-hosted', 'macOS', 'ARM64', 'release'];
 
-// A homelake runner on ultra as fleetd builds it, the way GitHub listed it
+// A northwind runner on ultra as fleetd builds it, the way GitHub listed it
 // that night: offline, not busy.
-function homelake(suffix, patch = {}) {
-  const name = `ultra-homelake${suffix ? `-${suffix}` : ''}`;
+function northwind(suffix, patch = {}) {
+  const name = `ultra-northwind${suffix ? `-${suffix}` : ''}`;
   return makeRunner({
     name,
     repo: REPO,
-    dirName: `homelake${suffix ? `-${suffix}` : ''}`,
+    dirName: `northwind${suffix ? `-${suffix}` : ''}`,
     hostId: ULTRA,
     hostName: 'ultra',
     labels: suffix === 'release' ? releaseLabels : ciLabels,
@@ -57,12 +57,12 @@ function homelake(suffix, patch = {}) {
 // 02:59Z: four ci runners building (Runner.Worker up), the release runner idle.
 function workingNight() {
   return [
-    homelake('', { workingLocally: true }),
-    homelake('2', { workingLocally: true }),
-    homelake('3', { workingLocally: true }),
-    homelake('4', { workingLocally: true }),
-    homelake('5', { workingLocally: true }),
-    homelake('release'),
+    northwind('', { workingLocally: true }),
+    northwind('2', { workingLocally: true }),
+    northwind('3', { workingLocally: true }),
+    northwind('4', { workingLocally: true }),
+    northwind('5', { workingLocally: true }),
+    northwind('release'),
   ];
 }
 
@@ -70,12 +70,12 @@ function workingNight() {
 // two still finish the job they had (`draining`).
 function parkedNight() {
   return [
-    homelake('', { drainState: 'draining', drainBy: 'night-cap', workingLocally: true }),
-    homelake('2', { drainState: 'drained', drainBy: 'night-cap', launchdState: 'not-loaded', rssMb: null, pid: null }),
-    homelake('3', { drainState: 'drained', drainBy: 'night-cap', launchdState: 'not-loaded', rssMb: null, pid: null }),
-    homelake('4', { drainState: 'draining', drainBy: 'night-cap', workingLocally: true }),
-    homelake('5', { drainState: 'drained', drainBy: 'night-cap', launchdState: 'not-loaded', rssMb: null, pid: null }),
-    homelake('release', { drainState: 'drained', drainBy: 'night-cap', launchdState: 'not-loaded', rssMb: null, pid: null }),
+    northwind('', { drainState: 'draining', drainBy: 'night-cap', workingLocally: true }),
+    northwind('2', { drainState: 'drained', drainBy: 'night-cap', launchdState: 'not-loaded', rssMb: null, pid: null }),
+    northwind('3', { drainState: 'drained', drainBy: 'night-cap', launchdState: 'not-loaded', rssMb: null, pid: null }),
+    northwind('4', { drainState: 'draining', drainBy: 'night-cap', workingLocally: true }),
+    northwind('5', { drainState: 'drained', drainBy: 'night-cap', launchdState: 'not-loaded', rssMb: null, pid: null }),
+    northwind('release', { drainState: 'drained', drainBy: 'night-cap', launchdState: 'not-loaded', rssMb: null, pid: null }),
   ];
 }
 
@@ -101,7 +101,7 @@ describe('GitHub says offline, the host shows the runner working', () => {
     const r = classify(workingNight());
     assert.notEqual(r.cause, CAUSES.RUNNER_DOWN);
     assert.equal(r.cause, CAUSES.REPO_CAPACITY);
-    assert.match(r.evidence.join('\n'), /GitHub says ultra-homelake(-\d)? is offline; the host shows it running a job/);
+    assert.match(r.evidence.join('\n'), /GitHub says ultra-northwind(-\d)? is offline; the host shows it running a job/);
     assert.doesNotMatch(r.recommended, /health\.sh --repair/);
   });
 
@@ -116,8 +116,8 @@ describe('GitHub says offline, the host shows the runner working', () => {
   });
 
   test('a job GitHub shows in progress on it, with its listener up, is evidence too', () => {
-    const runners = [homelake('2')];
-    const active = [{ id: 9, repo: REPO, status: 'in_progress', jobs: [{ status: 'in_progress', runnerName: 'ultra-homelake-2' }] }];
+    const runners = [northwind('2')];
+    const active = [{ id: 9, repo: REPO, status: 'in_progress', jobs: [{ status: 'in_progress', runnerName: 'ultra-northwind-2' }] }];
     assert.equal(markGitHubDisagreement(runners, active), 1);
     assert.equal(runners[0].ghDisagrees.working, true);
     assert.match(runners[0].ghDisagrees.reason, /job in progress on it/);
@@ -126,20 +126,20 @@ describe('GitHub says offline, the host shows the runner working', () => {
   });
 
   test('an idle sibling on the same host is believed alive when its repo-mates disagree with GitHub', () => {
-    // A release job only homelake-release can take, while GitHub's list calls
-    // every homelake runner offline and the ci ones are visibly building.
+    // A release job only northwind-release can take, while GitHub's list calls
+    // every northwind runner offline and the ci ones are visibly building.
     const runners = workingNight();
     markGitHubDisagreement(runners, []);
-    const release = runners.find((r) => r.name === 'ultra-homelake-release');
+    const release = runners.find((r) => r.name === 'ultra-northwind-release');
     assert.equal(release.ghDisagrees.working, false);
     assert.match(release.ghDisagrees.reason, /GitHub's runner list is behind/);
     const r = classify(runners, { runLabels: releaseLabels, run: queuedRun(2, 'release') });
     assert.notEqual(r.cause, CAUSES.RUNNER_DOWN);
-    assert.match(r.evidence.join('\n'), /GitHub says ultra-homelake-release is offline/);
+    assert.match(r.evidence.join('\n'), /GitHub says ultra-northwind-release is offline/);
   });
 
   test('the sibling rule stays on its host', () => {
-    const runners = [homelake('2', { workingLocally: true }), homelake('release', { hostId: 'other-host' })];
+    const runners = [northwind('2', { workingLocally: true }), northwind('release', { hostId: 'other-host' })];
     markGitHubDisagreement(runners, []);
     assert.equal(runners[1].ghDisagrees, undefined);
     assert.equal(classify(runners, { runLabels: releaseLabels }).cause, CAUSES.RUNNER_DOWN);
@@ -148,35 +148,35 @@ describe('GitHub says offline, the host shows the runner working', () => {
 
 describe('true runner-down still fires', () => {
   test('GitHub offline and the host shows nothing: runner-down', () => {
-    const runners = [homelake('2'), homelake('3')];
+    const runners = [northwind('2'), northwind('3')];
     assert.equal(markGitHubDisagreement(runners, []), 0);
     const r = classify(runners);
     assert.equal(r.cause, CAUSES.RUNNER_DOWN);
-    assert.match(r.evidence.join('\n'), /ultra-homelake-2 GitHub status: offline/);
+    assert.match(r.evidence.join('\n'), /ultra-northwind-2 GitHub status: offline/);
   });
 
   test('launchd not running for an un-parked runner: runner-down, whatever the Worker says', () => {
     for (const launchdState of ['dead', 'not-loaded']) {
-      const runners = [homelake('2', { launchdState, workingLocally: true })];
+      const runners = [northwind('2', { launchdState, workingLocally: true })];
       assert.equal(ownLifeEvidence(runners[0]), null);
       assert.equal(classify(runners).cause, CAUSES.RUNNER_DOWN, launchdState);
     }
   });
 
   test('a job on a runner whose listener is gone is not evidence of life', () => {
-    const runners = [homelake('2', { rssMb: null })];
-    const active = [{ id: 9, repo: REPO, jobs: [{ status: 'in_progress', runnerName: 'ultra-homelake-2' }] }];
+    const runners = [northwind('2', { rssMb: null })];
+    const active = [{ id: 9, repo: REPO, jobs: [{ status: 'in_progress', runnerName: 'ultra-northwind-2' }] }];
     assert.equal(markGitHubDisagreement(runners, active), 0);
     assert.equal(classify(runners).cause, CAUSES.RUNNER_DOWN);
   });
 
   test('a runner drained by hand is still runner-down', () => {
-    const r = classify([homelake('2', { drainState: 'drained', drainBy: null, launchdState: 'not-loaded' })]);
+    const r = classify([northwind('2', { drainState: 'drained', drainBy: null, launchdState: 'not-loaded' })]);
     assert.equal(r.cause, CAUSES.RUNNER_DOWN);
   });
 
   test('GitHub unknown still abstains', () => {
-    assert.equal(classify([homelake('2', { ghUnknown: true, workingLocally: true })]).cause, CAUSES.TELEMETRY_UNAVAILABLE);
+    assert.equal(classify([northwind('2', { ghUnknown: true, workingLocally: true })]).cause, CAUSES.TELEMETRY_UNAVAILABLE);
   });
 });
 
@@ -184,13 +184,13 @@ describe('parked by the night cap is not down', () => {
   test('every serving runner parked: the night cap, until its end', () => {
     const r = classify(parkedNight(), { nightCap });
     assert.equal(r.cause, CAUSES.NIGHT_CAP);
-    assert.match(r.evidence.join('\n'), /ultra-homelake-2 is parked by the night cap until 06:00/);
+    assert.match(r.evidence.join('\n'), /ultra-northwind-2 is parked by the night cap until 06:00/);
     assert.match(r.recommended, /until 06:00/);
   });
 
   test('parked plus one GitHub calls offline and idle (the cap leaves those alone): still the night cap', () => {
     const runners = parkedNight();
-    runners[2] = homelake('3');
+    runners[2] = northwind('3');
     assert.equal(classify(runners, { nightCap }).cause, CAUSES.NIGHT_CAP);
   });
 
@@ -252,7 +252,7 @@ describe('drift, alerts and the verdict agree', () => {
   });
 
   test('runners both sides call down still raise the critical offline-host alert', () => {
-    const runners = [homelake('2'), homelake('3'), homelake('4')];
+    const runners = [northwind('2'), northwind('3'), northwind('4')];
     const drift = driftFor(runners);
     assert.equal(drift.filter((d) => d.kind === 'offline').length, 3);
     assert.ok(alertsFor(drift).some((a) => a.rule === 'offline-host' && a.severity === 'critical'));
@@ -266,27 +266,27 @@ describe('drift, alerts and the verdict agree', () => {
     const now = Date.now();
     tracker.observe(snapshot, {}, now);
     const r = tracker.observe(snapshot, {}, now + 10 * 60_000);
-    assert.equal(r.runners.get('ultra-homelake-2').state, 'busy');
-    assert.match(r.runners.get('ultra-homelake-2').detail, /GitHub says ultra-homelake-2 is offline/);
-    assert.equal(r.runners.get('ultra-homelake-release').state, 'idle');
+    assert.equal(r.runners.get('ultra-northwind-2').state, 'busy');
+    assert.match(r.runners.get('ultra-northwind-2').detail, /GitHub says ultra-northwind-2 is offline/);
+    assert.equal(r.runners.get('ultra-northwind-release').state, 'idle');
     assert.ok(!r.verdict.open.some((o) => o.id === 'dead-service'), r.verdict.open.map((o) => o.id).join(','));
   });
 
   test('the verdict still calls a runner both sides see as down offline', () => {
-    const runners = [homelake('2')];
+    const runners = [northwind('2')];
     const snapshot = { runners, fleetRunners: runners, active: [], drift: [], queue: [], hosts: [], admission: {} };
     const now = Date.now();
     const tracker = createVerdictTracker();
     tracker.observe(snapshot, {}, now);
     const r = tracker.observe(snapshot, {}, now + 10 * 60_000);
-    assert.equal(r.runners.get('ultra-homelake-2').state, 'offline');
+    assert.equal(r.runners.get('ultra-northwind-2').state, 'offline');
     assert.equal(r.verdict.id, 'dead-service');
   });
 
   test('computeVerdict without the tick\'s mark still trusts the Worker', () => {
-    const runners = [homelake('2', { workingLocally: true })];
+    const runners = [northwind('2', { workingLocally: true })];
     const r = computeVerdict({ runners, fleetRunners: runners, active: [], drift: [], queue: [], hosts: [] }, {}, { now: Date.now() });
-    assert.equal(r.runners.get('ultra-homelake-2').state, 'busy');
+    assert.equal(r.runners.get('ultra-northwind-2').state, 'busy');
   });
 });
 
@@ -302,15 +302,15 @@ describe('wait_for_checks', () => {
   const nightRow = { id: 1, repo: REPO, workflow: 'ios-ci', cause: 'night-cap', etaBasis: 'held by the night cap until 06:00: the next job to finish on the host, or the end of the window' };
 
   test('a run the night cap holds is pending, not pointless', () => {
-    const d = decide(glance([{ name: 'ultra-homelake-2', repo: REPO, state: 'draining' }], [nightRow]), { repo: REPO, pr: 7 });
+    const d = decide(glance([{ name: 'ultra-northwind-2', repo: REPO, state: 'draining' }], [nightRow]), { repo: REPO, pr: 7 });
     assert.equal(d.state, 'pending');
     assert.equal(d.heldBy, 'night-cap');
   });
 
   test('parked runners plus one GitHub calls offline: still pending under the night cap', () => {
     const d = decide(glance([
-      { name: 'ultra-homelake-2', repo: REPO, state: 'draining' },
-      { name: 'ultra-homelake-3', repo: REPO, state: 'offline' },
+      { name: 'ultra-northwind-2', repo: REPO, state: 'draining' },
+      { name: 'ultra-northwind-3', repo: REPO, state: 'offline' },
     ], [nightRow]), { repo: REPO, pr: 7 });
     assert.equal(d.state, 'pending');
     assert.equal(d.heldBy, 'night-cap');
@@ -324,14 +324,14 @@ describe('wait_for_checks', () => {
 });
 
 // The same night, live after the first fix: ultra's social runners still say
-// addisdev/social in .runner, the repo is now addisdev/taylab-social, and GitHub
+// addisdev/social in .runner, the repo is now addisdev/social-hub, and GitHub
 // answers the runner list under both names. The night cap parked them (.drain
-// by=night-cap), but taylab-social's queued runs saw only the copies listed
+// by=night-cap), but social-hub's queued runs saw only the copies listed
 // under the new name: no drain state, launchd "dead" guessed from `offline`.
-// queue_events: 87 runner-down rows for taylab-social 03:01–03:50Z while the
+// queue_events: 87 runner-down rows for social-hub 03:01–03:50Z while the
 // same runs read night-cap under addisdev/social.
 describe('a runner listed under its repo\'s old and new names', () => {
-  const NEW = 'addisdev/taylab-social';
+  const NEW = 'addisdev/social-hub';
   const OLD = 'addisdev/social';
   const gh = (name, id) => ({ id, name, status: 'offline', busy: false, labels: ciLabels.map((n) => ({ name: n })) });
   const dir = (name, dirName, patch = {}) => ({
@@ -392,16 +392,16 @@ describe('a runner listed under its repo\'s old and new names', () => {
     assert.equal(elsewhere[0].local, undefined);
   });
 
-  // forge, 2026-12-06: repo runner ids are counted per repo. worklake-mac (id
-  // 24 in addisdev/worklake) took forge-lizbeasley-site's directory, launchd
-  // job and pid because that runner is id 24 in addisdev/lizbeasley-site.
+  // forge, 2026-12-06: repo runner ids are counted per repo. litware-mac (id
+  // 24 in addisdev/litware) took forge-acme-site's directory, launchd
+  // job and pid because that runner is id 24 in addisdev/acme-site.
   test('the same id in another repo under another name is another runner', () => {
-    const site = { name: 'forge-lizbeasley-site', repo: 'addisdev/lizbeasley-site', dir: '/fleet/lizbeasley-site', dirName: 'lizbeasley-site', launchdLabel: 'actions.runner.addisdev-lizbeasley-site.forge-lizbeasley-site' };
+    const site = { name: 'forge-acme-site', repo: 'addisdev/acme-site', dir: '/fleet/acme-site', dirName: 'acme-site', launchdLabel: 'actions.runner.addisdev-acme-site.forge-acme-site' };
     const { runners, elsewhere } = buildRunners({
       dirs: [site],
       ghRunnersByRepo: new Map([
-        ['addisdev/lizbeasley-site', [{ ...gh('forge-lizbeasley-site', 24), status: 'online' }]],
-        ['addisdev/worklake', [gh('worklake-mac', 24)]],
+        ['addisdev/acme-site', [{ ...gh('forge-acme-site', 24), status: 'online' }]],
+        ['addisdev/litware', [gh('litware-mac', 24)]],
       ]),
       launchd: new Map([[site.launchdLabel, { pid: 9360 }]]),
       processes: { listeners: new Map(), workers: new Map() },
@@ -410,8 +410,8 @@ describe('a runner listed under its repo\'s old and new names', () => {
     assert.equal(elsewhere.length, 1);
     assert.equal(elsewhere[0].sameAs, undefined);
     assert.equal(elsewhere[0].local, undefined);
-    const mac = buildFleetRunners(runners, elsewhere, new Map()).find((r) => r.name === 'worklake-mac');
-    assert.equal(mac.dirName, 'worklake-mac');
+    const mac = buildFleetRunners(runners, elsewhere, new Map()).find((r) => r.name === 'litware-mac');
+    assert.equal(mac.dirName, 'litware-mac');
     assert.equal(mac.pid, null);
     assert.equal(mac.unattributed, true);
   });

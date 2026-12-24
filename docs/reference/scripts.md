@@ -546,9 +546,9 @@ The root half is `scripts/bootstrap-host-root.sh`. Afterwards
 Source: [`scripts/bootstrap-host.sh`](https://github.com/addisdev/actions-runners/blob/main/scripts/bootstrap-host.sh).
 
 ```bash
-scripts/bootstrap-host.sh --peer old-mac                       # what it would do
-scripts/bootstrap-host.sh --peer old-mac --apply --only xcode  # the long copy first
-scripts/bootstrap-host.sh --peer old-mac --coordinator http://old-mac:7878 --apply
+scripts/bootstrap-host.sh --peer OLDMAC01                       # what it would do
+scripts/bootstrap-host.sh --peer OLDMAC01 --apply --only xcode  # the long copy first
+scripts/bootstrap-host.sh --peer OLDMAC01 --coordinator http://OLDMAC01:7878 --apply
 ```
 
 ### `scripts/bootstrap-host-root.sh`
@@ -579,7 +579,7 @@ Source: [`scripts/host-manifest.sh`](https://github.com/addisdev/actions-runners
 
 ```bash
 scripts/host-manifest.sh                  # this host
-scripts/host-manifest.sh --diff old-mac   # parity with a peer
+scripts/host-manifest.sh --diff OLDMAC01   # parity with a peer
 scripts/host-manifest.sh --compare a.txt b.txt
 ```
 
@@ -596,9 +596,9 @@ an API budget floor. Dry run unless `--apply`.
 Source: [`scripts/handoff-label.sh`](https://github.com/addisdev/actions-runners/blob/main/scripts/handoff-label.sh).
 
 ```bash
-scripts/handoff-label.sh --host old-mac --repos owner/app,owner/site
-scripts/handoff-label.sh --host old-mac --repos owner/app --apply
-scripts/handoff-label.sh --host old-mac --repos owner/app --remove --apply
+scripts/handoff-label.sh --host OLDMAC01 --repos owner/app,owner/site
+scripts/handoff-label.sh --host OLDMAC01 --repos owner/app --apply
+scripts/handoff-label.sh --host OLDMAC01 --repos owner/app --remove --apply
 ```
 
 ### `scripts/test-bootstrap.sh`

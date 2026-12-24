@@ -762,10 +762,10 @@ describe('a host that cannot admit', () => {
 });
 
 // 2026-10-16: ultra sat under its 100 GB disk floor, so it could not admit and
-// every homelake runner there was drained. runner-host's homelake runners then
+// every northwind runner there was drained. runner-host's northwind runners then
 // had no standby twin, self-drain left them online at the lane's cap, and every
 // job they took sat in the admission hook, charged to its own timeout-minutes:
-// homelake release-check timed out at 30 min after a 26 min hold for a 4 min
+// northwind release-check timed out at 30 min after a 26 min hold for a 4 min
 // job, and `words` hit its 10 min limit six times. Parking keeps such a runner
 // offline instead, so the job waits in GitHub's queue, and brings parked
 // runners back one per free slot.
@@ -915,41 +915,41 @@ describe('parking (no standby twin)', () => {
 });
 
 describe('sole runners (no runner outside the overflow tier carries their labels)', () => {
-  // addisdev/home-agent on 10-19/20: the Mini's release runner (no agent, so no
+  // addisdev/lamp-agent on 10-19/20: the Mini's release runner (no agent, so no
   // hostId) and ultra's ci runner. CI runs on [self-hosted, macOS, ci], which
   // only the ultra runner can take, and the controller drained it with the
   // rest of the overflow tier every quiet ten minutes.
   const mini = {
-    ...runner('mini', 'o/home-agent', 1, { labels: ['release'] }),
-    name: 'server-home-agent', hostId: null, local: false, dirName: undefined,
+    ...runner('mini', 'o/lamp-agent', 1, { labels: ['release'] }),
+    name: 'server-lamp-agent', hostId: null, local: false, dirName: undefined,
   };
-  const ultra = (extra = {}) => ({ ...runner('studio', 'o/home-agent', 1, { labels: ['ci'] }), name: 'ultra-home-agent', ...extra });
+  const ultra = (extra = {}) => ({ ...runner('studio', 'o/lamp-agent', 1, { labels: ['ci'] }), name: 'ultra-lamp-agent', ...extra });
   const QUIET = { overflow: 'active', since: NOW - 20 * MIN, reason: 'busy', quietSince: NOW - 11 * MIN, pending: {} };
 
-  test('home-agent: a Mini release runner is no stand-in for ultra\'s ci runner, which stays online', () => {
+  test('lamp-agent: a Mini release runner is no stand-in for ultra\'s ci runner, which stays online', () => {
     const runners = [...fleet(), mini, ultra()];
     const r = decideTiers(input({ runners, state: QUIET }));
     assert.equal(r.decision.overflow, 'standby');
     assert.deepEqual(names(r.decision.actions, 'drain'), ['studio-app-api', 'studio-app-web', 'studio-app-web-2']);
-    assert.deepEqual(r.decision.sole, ['ultra-home-agent']);
+    assert.deepEqual(r.decision.sole, ['ultra-lamp-agent']);
     assert.equal(r.decision.counts.sole.online, 1);
     // ...and still online on every later quiet tick.
     const later = decideTiers(input({ runners, state: r.state, now: NOW + 30 * MIN }));
-    assert.ok(!names(later.decision.actions).includes('ultra-home-agent'));
+    assert.ok(!names(later.decision.actions).includes('ultra-lamp-agent'));
   });
 
-  test('home-agent: the controller\'s old drain of ultra-home-agent is released at once', () => {
+  test('lamp-agent: the controller\'s old drain of ultra-lamp-agent is released at once', () => {
     const runners = [...fleet(resting()), mini, ultra(owned())];
     const r = decideTiers(input({ runners, state: STANDBY_STATE }));
     assert.equal(r.decision.overflow, 'standby');
-    assert.deepEqual(r.decision.actions.map((a) => [a.name, a.action, a.tier]), [['ultra-home-agent', 'resume', 'sole']]);
-    assert.match(r.decision.actions[0].reason, /only runner for home-agent with labels ci/);
+    assert.deepEqual(r.decision.actions.map((a) => [a.name, a.action, a.tier]), [['ultra-lamp-agent', 'resume', 'sole']]);
+    assert.match(r.decision.actions[0].reason, /only runner for lamp-agent with labels ci/);
   });
 
   test('a runner outside the tier that carries the same labels makes it overflow again', () => {
-    const twin = { ...mini, name: 'server-home-agent-ci', labels: [...BASE, 'ci'] };
+    const twin = { ...mini, name: 'server-lamp-agent-ci', labels: [...BASE, 'ci'] };
     const r = decideTiers(input({ runners: [...fleet(), mini, twin, ultra()], state: QUIET }));
-    assert.ok(names(r.decision.actions, 'drain').includes('ultra-home-agent'));
+    assert.ok(names(r.decision.actions, 'drain').includes('ultra-lamp-agent'));
     assert.deepEqual(r.decision.sole, []);
   });
 
@@ -964,13 +964,13 @@ describe('sole runners (no runner outside the overflow tier carries their labels
     let r = decideTiers(input({ runners: [...fleet(), mini, ultra()], state: QUIET }));
     const blip = [...fleet(), { ...mini, labels: [] }, ultra({ labels: [], ghStatus: 'unknown', ghUnknown: true })];
     r = decideTiers(input({ runners: blip, state: r.state, now: NOW + MIN }));
-    assert.deepEqual(r.decision.sole, ['ultra-home-agent']);
-    assert.ok(!names(r.decision.actions).includes('ultra-home-agent'));
+    assert.deepEqual(r.decision.sole, ['ultra-lamp-agent']);
+    assert.ok(!names(r.decision.actions).includes('ultra-lamp-agent'));
   });
 
   test('a run only a sole runner fits neither wakes nor holds the overflow tier', () => {
     const runners = [...fleet(resting()), mini, ultra({ ghBusy: true, workingLocally: true })];
-    const queue = [{ id: 21, repo: 'o/home-agent', labels: ['self-hosted', 'macOS', 'ci'], queuedSinceMs: 10 * MIN }];
+    const queue = [{ id: 21, repo: 'o/lamp-agent', labels: ['self-hosted', 'macOS', 'ci'], queuedSinceMs: 10 * MIN }];
     let r = decideTiers(input({ runners, queue, state: STANDBY_STATE }));
     assert.equal(r.decision.overflow, 'standby');
     assert.deepEqual(r.decision.triggers, []);
@@ -982,7 +982,7 @@ describe('sole runners (no runner outside the overflow tier carries their labels
   test('the tier still drains on a host that cannot admit, sole runners included', () => {
     const standby = [{ id: 'studio', name: 'studio', lastHeartbeat: NOW - 10 * SEC, memPressure: 'normal', cannotAdmit: { reason: 'disk floor' } }];
     const r = decideTiers(input({ runners: [...fleet(), mini, ultra()], standby, state: QUIET }));
-    assert.ok(r.decision.actions.some((a) => a.name === 'ultra-home-agent' && a.action === 'drain' && a.tier === 'sole'));
+    assert.ok(r.decision.actions.some((a) => a.name === 'ultra-lamp-agent' && a.action === 'drain' && a.tier === 'sole'));
   });
 });
 
@@ -1597,7 +1597,7 @@ describe('the night rule on standby hosts (FLEET_TIERS_NIGHT_MODE)', () => {
   });
 });
 
-// 2026-12-10..24: 53 of jerv's light jobs waited over ten minutes on forge with
+// 2026-12-10..24: 53 of contoso's light jobs waited over ten minutes on forge with
 // its runners parked and the light lane nearly empty. The run stood in the queue
 // with its first queued job's labels, and that job asked for `ultra`.
 describe('a run whose queued jobs ask for different labels', () => {

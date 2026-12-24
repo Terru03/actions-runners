@@ -24,7 +24,7 @@
 #     the next actions/checkout clones it again. There the clone is the cheap
 #     side: every fetch into a partial clone (blob:none) adds packs and
 #     gc.auto=0 means nothing ever joins them, so on ultra (2026-12-21) one
-#     homelake runner held 963 packs, 10.7 GB, for 0.33 GB of objects, five
+#     northwind runner held 963 packs, 10.7 GB, for 0.33 GB of objects, five
 #     held 24 GB, and the disk was under the admission floor. Both limits must
 #     be passed: a repo that is simply big arrives in a few packs and stays.
 #     Never repack or gc one instead (see "Checkouts whose .git" below).
@@ -252,7 +252,7 @@ avd_snapshot_kb() {
 # Orphaned CI emulators, on every tick (it costs one ps when there are none).
 # android-emulator-runner starts the emulator detached, so it belongs to launchd
 # even while its job runs, and a job cancelled or timed out mid-step leaves it
-# running: on ultra (2026-10-23) two greenfolio emulators ran 9 h that way,
+# running: on ultra (2026-10-23) two adventure emulators ran 9 h that way,
 # each holding 4 GB of RAM and its runner's AVD. One goes when its parent is
 # launchd, it is older than FLEET_CLEANUP_EMU_ORPHAN_MIN_S, and its runner is
 # running no job (no Runner.Worker under the runner's directory) or no longer
@@ -313,7 +313,7 @@ fi
 # ---------------------------------------------------------------------------
 # Stray simulators, on every tick (one ps when none is old enough). A session
 # or a tool that boots a simulator and walks away leaves it running for hours:
-# on ultra (2026-10-30) a plain "iPhone 17" ran Jerv for 5 h with nothing
+# on ultra (2026-10-30) a plain "iPhone 17" ran Contoso for 5 h with nothing
 # attached, holding RAM and crashing Apple's daemons all along. One is shut
 # down (never erased or deleted) when its launchd_sim is older than
 # FLEET_CLEANUP_SIM_STRAY_S, no host process outside the device names its id
@@ -522,7 +522,7 @@ host_idle() {
 
 # ---------------------------------------------------------------------------
 # Busy right now, not when the pass began. The list above is read once and a
-# pass takes minutes. On 2026-11-23 the admission hook held ultra-aliquant-4's
+# pass takes minutes. On 2026-11-23 the admission hook held ultra-fabrikam-4's
 # job when the 19:51 pass began, so it counted as idle (as it should for the
 # host-wide steps, see above). The hold lifted at 00:51:37Z, the job ran
 # `npm ci`, and the work-tree trim moved web/app/node_modules (295 MB) out from
@@ -637,14 +637,14 @@ done
 # Runners' own Android emulators (AVDs). First, because below the admission
 # floor their snapshots are what goes before anything else.
 #
-# Plain "ci-<runner>" (Jerv's screenshots: "shots-<runner>"): android-emulator-
+# Plain "ci-<runner>" (Contoso's screenshots: "shots-<runner>"): android-emulator-
 # runner creates it again at the start of every job (force-avd-creation), so
 # between jobs it is 1-1.5 GB the next job overwrites anyway; on ultra
 # (2026-10-22) 17 of them held 20 GB. One goes once its runner is idle and it is
 # 30 minutes untouched.
 #
 # Snapshot "ci-<runner>-a<api>-<target>-<profile>" (the kit's android-ci with
-# emulator_snapshot, taylab-launch-kit v1.38.0): the AVD and its quick-boot
+# emulator_snapshot, launch-kit v1.38.0): the AVD and its quick-boot
 # snapshot (~6 GB; the guest's 4 GB of RAM is most of it) are what the runner's
 # next job boots from in seconds instead of cold. Deleting one makes that job
 # boot three times (initialise, save, test) instead of once, so it is KEPT
@@ -931,7 +931,7 @@ say "    ${n} directories"
 # not building; a ci- device whose runner no longer exists is deleted. Other
 # devices (the person's, or a shared "iPhone 17") are never touched.
 # A repo that picks its own device can name it "ci-<runner> <app> <platform>
-# <version>" (Jerv's ci/sim.py: "ci-ultra-jerv-2 jerv iOS 27.0"). Matching only
+# <version>" (Contoso's ci/sim.py: "ci-ultra-contoso-2 contoso iOS 27.0"). Matching only
 # the kit's shape missed those: on ultra (2026-10-22) nine of them held 19 GB
 # and none had ever been erased.
 # The kit's Duo lane (duo.yml) keeps one "duo-<runner>" per runner too, and
@@ -1011,8 +1011,8 @@ for devs in devices.values():
         name = d.get("name", "")
         # Only devices CI creates, by the names it gives them: the kit and the
         # repos make one per runner, "ci-<runner> [<app>] <platform> <version>"
-        # (the kit ios-ci.yml; Jerv ci/sim.py: "ci-ultra-jerv-2 jerv iOS
-        # 27.0"), and homelake ios-ci.yml "agent-shots-<runner>" (4-6 GB each
+        # (the kit ios-ci.yml; Contoso ci/sim.py: "ci-ultra-contoso-2 contoso iOS
+        # 27.0"), and northwind ios-ci.yml "agent-shots-<runner>" (4-6 GB each
         # on ultra, 2026-11-05). Anything else is somebody else'"'"'s: the
         # default set ("iPhone 17", "Apple TV"), the Fleet Runner lab
         # ("fleet-explore-ios"), a session'"'"'s own ("hl-lanes-ios").

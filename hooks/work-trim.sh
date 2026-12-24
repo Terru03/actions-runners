@@ -5,7 +5,7 @@
 # whatever the workflows park in $RUNNER_WORKSPACE so the next build is
 # incremental (DerivedData-*, venvs, venv-kit-*, node-kit-*, gradle-kit-*,
 # spm-kit-*, duckdb-native-work). With 100 runners on one disk that is the
-# disk: on ultra (2026-11-05) homelake-3/_work/homelake was 11 GB for a 1.4 GB
+# disk: on ultra (2026-11-05) northwind-3/_work/northwind was 11 GB for a 1.4 GB
 # checkout, and a busy night took the host from 80 to 59 GB in 40 minutes,
 # under the 70 GB admission floor, faster than cleanup.sh's 15-minute tick.
 #

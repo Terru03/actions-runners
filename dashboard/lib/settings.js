@@ -120,7 +120,7 @@ export const SCHEMA = {
   sweepClosedPrDryRun: { type: 'bool', default: true,
     label: 'List what the closed-PR sweep would cancel, but cancel nothing' },
   sweepClosedPrRepos: { type: 'list', default: [],
-    label: 'Repos the closed-PR sweep may touch (names, e.g. homelake)' },
+    label: 'Repos the closed-PR sweep may touch (names, e.g. northwind)' },
 
   // ---- pre-warming (forecast-driven) --------------------------------------
   // Off by default. Shadow evaluation must pass before fleetd may call

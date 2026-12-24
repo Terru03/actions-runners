@@ -257,17 +257,17 @@ echo "RL-web" > "$T/busy"
 cat > "$T/sims.json" <<'EOF'
 {"devices": {
   "com.apple.CoreSimulator.SimRuntime.iOS-27-0": [
-    {"name": "ci-RL-ios jerv iOS 27.0", "udid": "U-JERV", "state": "Shutdown", "dataPathSize": 5368709120},
-    {"name": "ci-RL-web jerv iOS 27.0", "udid": "U-JWEB", "state": "Shutdown", "dataPathSize": 5368709120},
+    {"name": "ci-RL-ios contoso iOS 27.0", "udid": "U-CONTOSO", "state": "Shutdown", "dataPathSize": 5368709120},
+    {"name": "ci-RL-web contoso iOS 27.0", "udid": "U-JWEB", "state": "Shutdown", "dataPathSize": 5368709120},
     {"name": "iPhone 17 Pro", "udid": "U-PERSON", "state": "Shutdown", "dataPathSize": 12884901888}
   ],
   "com.apple.CoreSimulator.SimRuntime.watchOS-27-0": [
-    {"name": "ci-RL-gone jerv watchOS 27.0", "udid": "U-JGONE", "state": "Shutdown", "dataPathSize": 1048576, "dataPath": "$T/sim/GONE/data"}
+    {"name": "ci-RL-gone contoso watchOS 27.0", "udid": "U-JGONE", "state": "Shutdown", "dataPathSize": 1048576, "dataPath": "$T/sim/GONE/data"}
   ]}}
 EOF
 sed -i '' "s#\$T#$T#g" "$T/sims.json" 2>/dev/null || sed -i "s#\$T#$T#g" "$T/sims.json"
 clean --apply > "$T/out"
-ok "erased an idle runner's app device over 3 GB" "$(calls 'simctl erase U-JERV')" "1"
+ok "erased an idle runner's app device over 3 GB" "$(calls 'simctl erase U-CONTOSO')" "1"
 ok "left a busy runner's app device" "$(calls 'U-JWEB')" "0"
 ok "deleted a stale app device whose runner is gone" "$(calls 'simctl delete U-JGONE')" "1"
 ok "never touched a device outside CI" "$(calls 'U-PERSON')" "0"
@@ -475,7 +475,7 @@ D="$T/home/Library/Developer/CoreSimulator/Devices"
 mkdir -p "$T/sim"
 # Stand-ins named as the real processes are, each carrying the path or id a
 # real one does in its command line.
-for exe in launchd_sim xcodebuild Jerv; do
+for exe in launchd_sim xcodebuild Contoso; do
   printf '#!/usr/bin/env bash\nwhile :; do sleep 1; done\n' > "$T/sim/$exe"
   chmod +x "$T/sim/$exe"
 done
@@ -488,7 +488,7 @@ mkdir -p "$T/home/.fleet/sim-keep"
 touch "$T/home/.fleet/sim-keep/U-KEEP"
 touch -t "$(date -v-2d +%Y%m%d%H%M 2>/dev/null || date -d "-2 days" +%Y%m%d%H%M)" "$T/home/.fleet/sim-keep/U-OLDKEEP"
 bg "$T/sim/xcodebuild" test -destination "id=U-USED"
-bg "$T/sim/Jerv" "$D/U-APP/data/Containers/Bundle/Application/A/Jerv.app"
+bg "$T/sim/Contoso" "$D/U-APP/data/Containers/Bundle/Application/A/Contoso.app"
 sleep 1
 FLEET_CLEANUP_SIM_STRAY_S=3600 clean --apply --auto > "$T/out"
 ok "a young simulator is not a stray" "$(calls 'simctl shutdown')" "0"
@@ -532,8 +532,8 @@ SIMC="com.apple.CoreSimulator.SimDevice.U-WEB"
 report daemon-old.ips "$SIMC" "" "/Volumes/VOLUME/*/intelligencetasksd" old
 report poster-old.ips "$SIMC" "com.apple.PosterBoard" "/Volumes/VOLUME/*/PosterBoard.app/PosterBoard" old
 report daemon-new.ips "$SIMC" "" "/Volumes/VOLUME/*/intelligencetasksd" new
-report app-old.ips "$SIMC" "" "/x/Devices/U-WEB/data/Containers/Bundle/Application/A/Jerv.app/Jerv" old
-report ours-old.ips "$SIMC" "com.taylab.jerv" "/Volumes/VOLUME/*/Jerv" old
+report app-old.ips "$SIMC" "" "/x/Devices/U-WEB/data/Containers/Bundle/Application/A/Contoso.app/Contoso" old
+report ours-old.ips "$SIMC" "com.example.contoso" "/Volumes/VOLUME/*/Contoso" old
 report host-old.ips "com.apple.Terminal" "com.apple.Terminal" "/System/Applications/Utilities/Terminal.app" old
 echo "not json" > "$R/garbage.ips"; touch -t 202610010000 "$R/garbage.ips"
 clean --auto > "$T/out"
@@ -636,7 +636,7 @@ cat > "$T/sims.json" <<EOF
     $(d "ci-RL-web iOS 27.0" U-OLD25 Shutdown 2147483648 OLD25),
     $(d "ci-RL-android iOS 27.0" U-NEW23 Shutdown 1048576 NEW23),
     $(d "agent-shots-RL-web_" U-BOOT Booted 5368709120 BOOT),
-    $(d "ci-RL-web jerv iOS 27.0" U-WARD Shutdown 1048576 WARD),
+    $(d "ci-RL-web contoso iOS 27.0" U-WARD Shutdown 1048576 WARD),
     $(d "ci-RL-web watchOS 27.0" U-LAB Shutdown 1048576 LAB),
     $(d "ci-RL-ios iOS 27.0" U-BUSY Shutdown 1048576 BUSY),
     $(d "ci-RL-android tvOS 27.0" U-REBOOT Shutdown 1048576 REBOOT ", \"lastBootedAt\": \"$REBOOT_AT\""),
@@ -780,7 +780,7 @@ kill "$HOLD" "$NAMED" 2>/dev/null
 unset FLEET_CLEANUP_TMP_NAMES TEST_LATER
 
 echo "== a runner whose job starts after the busy list is read keeps its work tree =="
-# ultra, 2026-11-23: aliquant-4 was held by admission when the pass began, so
+# ultra, 2026-11-23: fabrikam-4 was held by admission when the pass began, so
 # it counted as idle; the hold lifted, `npm ci` ran, and the trim took its
 # node_modules mid-install. Each runner here is idle by GitHub's list.
 # repo CO: a checkout whose node_modules is ignored.

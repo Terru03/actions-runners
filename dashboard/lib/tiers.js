@@ -83,7 +83,7 @@ export const TIERS_DEFAULTS = {
   // parked runners one per free lane slot. Off restores the older rule, which
   // left a twinless runner online at cap: every job it took then sat in the
   // admission hook, and that hold is charged to the job's own timeout-minutes
-  // (2026-10-16, ultra drained: homelake release-check timed out at 30 min
+  // (2026-10-16, ultra drained: northwind release-check timed out at 30 min
   // after a 26 min hold for a 4 min job; `words` died at 10 min six times).
   park: true,
   // A queued run that only parked primary runners fit reserves its lane after
@@ -121,7 +121,7 @@ export const TIERS_DEFAULTS = {
   // log) were at least this share light, over at least lightRepoMinJobs jobs, is
   // no member of the heavy lane: a full heavy lane does not drain its idle
   // runners. On forge 12-05 agents ran 2,217 light jobs and 63 heavy in 14 days,
-  // and all four forge-agents runners sat drained for 14 hours while the light
+  // and all four forge-bots runners sat drained for 14 hours while the light
   // lane was 0/12; its PRs queued behind ultra's heavy line instead. A heavy job
   // such a runner does take waits in the hook for a heavy slot, as it would on
   // the standby twin.
@@ -258,7 +258,7 @@ const secs = (ms) => (ms >= 120_000 ? `${Math.round(ms / 60_000)}m` : `${Math.ro
  * queued self-hosted jobs ask for, each with those jobs' lanes only.
  *
  * One entry per run, carrying its first queued job's labels, hid the others: a
- * jerv run whose first queued job asked for `ultra` fitted no runner on forge,
+ * contoso run whose first queued job asked for `ultra` fitted no runner on forge,
  * so its light `ci` jobs got no slot there while forge's `ci` runners sat parked
  * and the light lane had room (53 jobs over 10 min each, 2026-12-10..24). The
  * lanes came from all of the run's jobs, so the opposite could happen too: a
@@ -390,8 +390,8 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
   // tier can take every job it can: same repo, a label set that covers its
   // own, and not drained by an operator. Without one, draining it does not
   // send its repo's jobs to the primary; it strands them. On 10-19/20
-  // ultra-home-agent (labels ci) was home-agent's only `ci` runner, its twin
-  // on the Mini a `release` runner, and every home-agent PR queued behind the
+  // ultra-lamp-agent (labels ci) was lamp-agent's only `ci` runner, its twin
+  // on the Mini a `release` runner, and every lamp-agent PR queued behind the
   // drain. Such a runner is "sole" and kept online like the floor. A runner
   // whose labels are unknown (GitHub did not answer) keeps its last reading.
   const notFloor = standbyRunners.filter((r) => !isFloor(r));

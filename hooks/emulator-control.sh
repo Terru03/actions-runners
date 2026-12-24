@@ -6,12 +6,12 @@
 #
 # and sourced by cleanup.sh, which reaps emulators no job owns any more.
 #
-# The kit's android-ci (taylab-launch-kit, `emulator_snapshot`) keeps one AVD per
+# The kit's android-ci (launch-kit, `emulator_snapshot`) keeps one AVD per
 # runner and system image, "ci-<runner>-a<api>-<target>-<profile>", with a
 # quick-boot snapshot (~4 GB of guest RAM) that the next job on that runner
 # boots from. android-emulator-runner stops its emulator with `adb emu kill`,
 # which is the clean path. But a job that is cancelled or times out mid-step
-# leaves its emulator running (on ultra, 2026-10-23, two greenfolio emulators
+# leaves its emulator running (on ultra, 2026-10-23, two adventure emulators
 # ran 9 h after their jobs were cancelled), and nothing at job end stops it:
 # the runner's own orphan scan is answered "not this job's" by shims/ps. A
 # SIGKILLed emulator that was saving its snapshot leaves half a snapshot.
@@ -74,7 +74,7 @@ emu_list() {
 #   <runner> <plain|snapshot> <here|gone>
 # "<prefix>-<runner>" is the plain AVD android-emulator-runner recreates every
 # job; "<prefix>-<runner>-a<api>-<target>-<profile>" is the kit's snapshot AVD.
-# The longest matching runner wins, so ultra-jerv-2's AVD is never ultra-jerv's.
+# The longest matching runner wins, so ultra-contoso-2's AVD is never ultra-contoso's.
 emu_avd_owner() {
   local avd="$1" known="$2" p rest="" r best="" kind="" cand
   for p in $EMU_PREFIXES; do

@@ -3,7 +3,7 @@
 // GitHub does not cancel a PR's runs when the PR closes, and `concurrency:`
 // only supersedes a run when a later run of the SAME workflow starts. A later
 // push that misses the workflow's `paths:` filter starts nothing, so the old run
-// stays queued for good. On 2026-11-23 addisdev/homelake had six queued
+// stays queued for good. On 2026-11-23 addisdev/northwind had six queued
 // `Public mirror (dry run)` runs for PRs #714, #717, #719, #720, #722 and #723,
 // all merged hours earlier, each waiting for a heavy slot on a saturated host.
 //
@@ -230,7 +230,7 @@ export function createPrSweep({
     }
 
     // A plain cancel is accepted ("submitted") but does not always land: on
-    // 2026-11-23 seven homelake runs waiting for a self-hosted runner were all
+    // 2026-11-23 seven northwind runs waiting for a self-hosted runner were all
     // still `queued` 20 s after it, and force-cancel cleared them in 15 s. So
     // every cancel is checked once after recheckMs, and a run STILL `queued`
     // is force-cancelled. Only queued: force-cancel skips `if: always()` steps,

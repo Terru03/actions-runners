@@ -84,7 +84,7 @@ describe('createXcodeFacts', () => {
 
 const host = (patch = {}) => ({
   name: 'ultra',
-  labels: ['ci', 'ui-web', 'homelake'],
+  labels: ['ci', 'ui-web', 'northwind'],
   xcode: parseFacts(FACTS),
   runners: [],
   ...patch,
@@ -103,7 +103,7 @@ describe('xcodeLabelDrift', () => {
   test('runner labels: a true one is quiet, a stale one is drift', () => {
     const d = xcodeLabelDrift([host({
       runners: [
-        { name: 'ultra-jerv-release', dirName: 'jerv-release', labels: ['self-hosted', 'macOS', 'apple-release', 'xcode-27'] },
+        { name: 'ultra-contoso-release', dirName: 'contoso-release', labels: ['self-hosted', 'macOS', 'apple-release', 'xcode-27'] },
         { name: 'ultra-kit', dirName: 'kit', labels: ['self-hosted', 'xcode-26.6'] },
         { name: 'ultra-ci', dirName: 'ci', labels: ['self-hosted', 'ci'] },
       ],

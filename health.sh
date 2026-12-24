@@ -44,7 +44,7 @@ COOLING=0
 # 03:01Z to 03:29Z: a restarted listener meets "A session for this runner
 # already exists" and stays offline for a minute or two, so the next sweep
 # found them offline again, and the jobs they had taken in between were killed
-# (16 of them, aliquant PR #158 among them). So:
+# (16 of them, fabrikam PR #158 among them). So:
 #   - one restart per runner per FLEET_HEALTH_RESTART_COOLDOWN_S, for GitHub's
 #     word alone, so a listener gets time to win its session back;
 #   - when FLEET_HEALTH_MASS_OFFLINE or more listeners that are running here are

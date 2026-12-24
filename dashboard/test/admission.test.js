@@ -131,13 +131,13 @@ describe('summary', () => {
 });
 
 // A hold whose host went away never gets its closing line. Until 12-06
-// RL6P9G7WYT-channelsmith-3, from a host retired in October, read "held 67d".
+// OLDMAC01-proseware-3, from a host retired in October, read "held 67d".
 describe('stale holds', () => {
   const DAY = 86_400;
   let a;
   before(() => {
     ({ admission: a } = fresh([
-      line({ event: 'held', runner: 'RL6P9G7WYT-channelsmith-3', ts: now - 67 * DAY, lane: 'heavy', lanes: 'enforce', reason: 'at the limit of 3' }),
+      line({ event: 'held', runner: 'OLDMAC01-proseware-3', ts: now - 67 * DAY, lane: 'heavy', lanes: 'enforce', reason: 'at the limit of 3' }),
       line({ event: 'held', runner: 'gone-2', ts: now - DAY - 60, reason: 'at the limit of 3' }),
       line({ event: 'held', runner: 'quiet', ts: now - 5 * 3600, reason: 'at the limit of 3' }),
       line({ event: 'held', runner: 'live', ts: now - 60, lane: 'heavy', lanes: 'enforce', reason: 'at the limit of 3' }),
@@ -158,7 +158,7 @@ describe('stale holds', () => {
   });
 
   test('no row is deleted', () => {
-    assert.ok(a.recent(10).some((r) => r.runner === 'RL6P9G7WYT-channelsmith-3'));
+    assert.ok(a.recent(10).some((r) => r.runner === 'OLDMAC01-proseware-3'));
   });
 });
 

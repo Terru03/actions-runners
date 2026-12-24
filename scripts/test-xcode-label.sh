@@ -65,7 +65,7 @@ xcode_label_version "" >/dev/null && fail "a version with xcodebuild missing"
 selected 27.2
 out="$("$LIB" check ci,xcode-27 release)"; rc=$?
 [ "$rc" = 0 ] && [ -z "$out" ] || fail "match: rc=$rc out=$out"
-out="$("$LIB" check ci,healer,hmap,homelake,xcode-26)"; rc=$?
+out="$("$LIB" check ci,healer,hmap,northwind,xcode-26)"; rc=$?
 [ "$rc" = 1 ] || fail "mismatch rc=$rc"
 echo "$out" | grep -q '^xcode-26 names an Xcode jobs here do not get: Xcode 27.2' || fail "mismatch message: $out"
 out="$("$LIB" check xcode-27.2)"; rc=$?

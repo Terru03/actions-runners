@@ -199,7 +199,7 @@ export function classifyQueueCause({ run, runners, capacity, api = {}, collector
   const serving = needsLabels.length > 0 && repoRunners.some(fits) ? repoRunners.filter(fits) : repoRunners;
   // "Online" needs GitHub OR the host: a runner GitHub lists as offline while
   // the host shows it working is up, and GitHub's list is behind
-  // (lib/state.js markGitHubDisagreement; 2026-11-24 homelake). Only a runner
+  // (lib/state.js markGitHubDisagreement; 2026-11-24 northwind). Only a runner
   // both sides call down can make this run runner-down.
   const disagree = new Map(serving.map((r) => [r.name, r.registered ? gitHubDisagreement(r) : null]));
   const up = (r) => r.ghStatus === 'online' || Boolean(disagree.get(r.name));

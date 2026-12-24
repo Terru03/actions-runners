@@ -63,7 +63,7 @@ export async function ingestTestOutcomes(db, spoolPath, { chunk = 400 } = {}) {
   // node:sqlite's DatabaseSync has no transaction() helper, so each chunk is
   // bracketed explicitly. Grouping the inserts matters: this runs on the fast
   // loop, and one commit per record would fsync thousands of times per pass.
-  // Chunks, not one batch: one homelake web run spools 2,000-2,900 records, and
+  // Chunks, not one batch: one northwind web run spools 2,000-2,900 records, and
   // inserting them in one go held fleetd's event loop 1.1-1.2 s on forge
   // (2026-12-13), answering no request meanwhile. Requests get in between chunks.
   let ingested = 0;

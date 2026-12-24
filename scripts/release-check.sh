@@ -97,11 +97,13 @@ GH_OK=1
 # The repo list is the one that matters. Only its failure is fatal: it is the
 # sole source of names for repos this host has no runner for, and nothing else
 # can reconstruct them.
-if ! GH_REPOS=$(gh repo list --limit "${FLEET_REPO_LIMIT:-200}" --json nameWithOwner \
-                  --jq '.[].nameWithOwner' 2>/dev/null) || [ -z "$GH_REPOS" ]; then
+if ! GH_REPOS=$(gh repo list --limit "${FLEET_REPO_LIMIT:-200}" --json nameWithOwner,visibility \
+                  --jq '.[] | .visibility + " " + .nameWithOwner' 2>/dev/null) || [ -z "$GH_REPOS" ]; then
   GH_OK=0
   GH_REPOS=""
 fi
+# A public repo's name is no secret, and a check that is always red is one nobody reads.
+GH_REPOS=$(printf '%s\n' "$GH_REPOS" | sed -n 's/^PUBLIC .*//; s/^[A-Z][A-Z]* //p')
 
 # The login is nice to have and not worth failing over, because it is already
 # present in every `owner/name` above and in the gitHubUrl of every .runner file
@@ -114,6 +116,21 @@ fi
 if ! GH_LOGIN=$(gh api user --jq .login 2>/dev/null); then
   GH_LOGIN=""
 fi
+
+# A repo called `plans` or `agents` would match half the prose here, so a name that is an everyday word counts only as
+# `owner/name` (\001 stands in for the slash until the halves are split below).
+WORDS=/usr/share/dict/words
+slugs() {
+  local s n
+  while IFS= read -r s; do
+    n="${s#*/}"
+    if [ -f "$WORDS" ] && { grep -qixF -- "$n" "$WORDS" || grep -qixF -- "${n%s}" "$WORDS"; }; then
+      printf '%s\001%s\n' "${s%%/*}" "$n"
+    else
+      printf '%s\n' "$s"
+    fi
+  done
+}
 
 patterns() {
   # Hardware serial. Unambiguous, and the single worst thing to publish: it
@@ -135,10 +152,10 @@ patterns() {
   for d in "$ROOT"/*/; do
     [ -f "$d/.runner" ] || continue
     python3 -c "import json;print(json.load(open('$d/.runner',encoding='utf-8-sig'))['gitHubUrl'].split('github.com/')[-1])" 2>/dev/null
-  done
+  done | slugs
 
   # Every repo the account has, which catches names this host has no runner for.
-  [ -n "$GH_REPOS" ] && printf '%s\n' "$GH_REPOS"
+  [ -n "$GH_REPOS" ] && printf '%s\n' "$GH_REPOS" | slugs
 }
 
 # owner/name pairs arrive from two of the sources above; split them so both
@@ -147,6 +164,7 @@ PATTERN_FILE="$(mktemp)"
 trap 'rm -f "$PATTERN_FILE"' EXIT
 patterns \
   | tr '/' '\n' \
+  | tr '\001' '/' \
   | tr -d '\r' \
   | sed 's/^ *//; s/ *$//' \
   | grep -v '^$' \
@@ -161,7 +179,7 @@ patterns \
       # failed API call becoming a pattern: even if an error body reaches this
       # point, none of its prose survives the filter.
       case "$p" in
-        *[!A-Za-z0-9._-]*) continue ;;
+        *[!A-Za-z0-9._/-]*) continue ;;
       esac
       # Skip generic system/CI usernames that appear in almost every project
       # about GitHub Actions runners (e.g. GitHub-hosted runners run as 'runner').
@@ -211,7 +229,11 @@ fi
 # Strip this repo's own slug, then its bare name, before matching. Longest
 # first: removing `actions-runners` before `addisdev/actions-runners` would
 # leave a dangling `addisdev/` that then reports as a leak of the owner.
+#
+# A line marked `release-check: ok` was looked at by a person: a word that only
+# happens to be a repo's name too.
 strip_own() {
+  sed -e '/release-check: ok/s/.*//' |
   if [ -n "$OWN_OWNER" ] && [ -n "$OWN_REPO" ]; then
     sed -e "s|$OWN_OWNER/$OWN_REPO||g" -e "s|$OWN_REPO||g" -e "s|$OWN_OWNER\\.github\\.io||g"
   else
