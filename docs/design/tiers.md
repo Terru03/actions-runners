@@ -207,6 +207,42 @@ minute). `decision.release.starving` lists the runs a lane is reserved for, and
 the log line adds `heavy reserved for <repo> run <id> (queued <n>m)`.
 `FLEET_TIERS_STARVE_AFTER_S=0` turns it off.
 
+#### When the reservation does not help, and what was tried
+
+"The wait ends after those" assumes the hook's line gets shorter. On forge on
+2026-12-24 it did not. The heavy lane was reserved on every step for 1.7 hours,
+and no overdue run got a slot: 23.8 jobs an hour joined the hook's heavy line
+and about 16 an hour started. Of the 23.8, 20.8 came by a runner released
+minutes before for a light job and then handed a heavy one.
+
+So a guard was built: while a heavy run is overdue, do not release a runner for
+a light job if a queued heavy job fits it too, unless the light run is overdue
+itself. It passed its tests and was left out, because of what it did to a
+simulation of forge over its recorded jobs (GitHub's hand-out, the hook's lanes,
+a step every 55 s). From 12-23 12:00Z to 12-24 17:20Z, 892 heavy and 2,264 light
+jobs:
+
+| Rule | Heavy: mean wait | over 4 h | longest | Light: mean wait | over 1 h |
+|---|---|---|---|---|---|
+| As it is | 159 min | 146 | 27.2 h | 40 min | 413 |
+| The guard | 172 min | 209 | 23.6 h | 50 min | 542 |
+| The oldest overdue run joins the hook's line, one each 30 min | 191 min | 304 | 9.7 h | 71 min | 503 |
+| Overdue runs join it, two in line at a time | 197 min | 295 | 10.8 h | 81 min | 590 |
+
+Two other windows (12-18 to 12-20, 12-22 to 12-23) say the same; in a quiet one
+(12-20 to 12-22) the guard changes nothing. Each rule shortens the longest wait and lengthens the usual
+one, for heavy and light jobs both: a held heavy job occupies a runner its
+repo's light jobs need, and a line kept empty leaves slots standing between jobs.
+
+The lane is short of capacity, not badly ordered. In the same simulation a fifth
+heavy slot takes the heavy mean from 159 to 56 minutes and the light mean from 40
+to 10, but the simulation gives every job its recorded run time, and forge has no
+CPU for a fifth: with four heavy jobs running it was 0 to 1 % idle, most of it
+headless Chrome in web tests. What shortens these waits is less heavy work or
+another host, not another rule here. The simulation leaves out the standby host
+and jobs canceled while queued, so read it for the difference between rules, not
+for the waits themselves.
+
 ### Two lanes, when the hook enforces them
 
 With `FLEET_ADMIT_LANES=enforce` the hook meters `heavy` and `light` jobs on
