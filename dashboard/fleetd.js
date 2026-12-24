@@ -3054,7 +3054,11 @@ async function runTiers(snap, localRunners, now) {
     const laneLine = Object.entries(decision.lanes)
       .map(([k, l]) => `${k} ${l.running ?? l.busy}/${l.cap}${l.held ? ` +${l.held} held` : ''}`).join(', ');
     const released = decision.release ? Object.keys(decision.release.runners).length : 0;
-    log(`tiers[${decision.mode}${act || !decision.actions.length ? '' : ', not applied'}]: overflow ${decision.overflow} — ${decision.reason}; lanes ${laneLine || 'none'}; ${released} slotted; ${what}`);
+    const starved = decision.release?.starving?.[0];
+    const reservedFor = starved
+      ? `, ${starved.lanes.join('+')} reserved for ${String(starved.repo).split('/').pop()} run ${starved.run} (queued ${Math.round(starved.queuedForMs / 60_000)}m)`
+      : '';
+    log(`tiers[${decision.mode}${act || !decision.actions.length ? '' : ', not applied'}]: overflow ${decision.overflow} — ${decision.reason}; lanes ${laneLine || 'none'}; ${released} slotted${reservedFor}; ${what}`);
     tiersSignature = signature;
   }
   if (transition && TIERS.mode !== 'off') {
@@ -3121,6 +3125,7 @@ async function runTiers(snap, localRunners, now) {
       resumeAfterBusyMs: TIERS.resumeAfterBusyMs,
       queueAgeMs: TIERS.queueAgeMs,
       drainAfterQuietMs: TIERS.drainAfterQuietMs,
+      starveAfterMs: TIERS.starveAfterMs,
       selfDrainAfterMs: TIERS.selfDrainAfterMs,
       selfResumeAfterMs: TIERS.selfResumeAfterMs,
       selfMinHoldMs: TIERS.selfMinHoldMs,

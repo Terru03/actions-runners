@@ -1136,6 +1136,140 @@ describe('two lanes (FLEET_ADMIT_LANES=enforce): metered as the hook meters them
   });
 });
 
+// 2026-12-23: a primary-only repo's `postgres` job stayed queued for over seven
+// hours behind parked runners while newer jobs of other repos started. The
+// awake runners were all busy, and each took its repo's next queued job seconds
+// after the last one ended (117 of 155 heavy starts), between two controller
+// steps, so none was ever seen idle and drained, the lane never fell below its
+// cap, and no slot was ever free for a parked runner.
+describe('a run only parked runners fit reserves its lane once it has waited long enough', () => {
+  const LANES = { ...CONFIG, park: true, caps: { build: 8, simulator: 2, heavy: 4, light: 12, total: 14 } };
+  const shedding = () => ({
+    overflow: 'active', since: NOW - 3 * 60 * MIN, reason: 'busy', pending: {},
+    atCapSince: { heavy: NOW - 60 * MIN }, freeSince: { light: NOW - 60 * MIN, total: NOW - 60 * MIN, simulator: NOW - 60 * MIN },
+    shed: {
+      heavy: { on: true, since: NOW - 59 * MIN }, light: { on: false, since: null },
+      total: { on: false, since: null }, simulator: { on: false, since: null },
+    },
+    evidenceAt: { heavy: NOW - MIN },
+  });
+  const web = (n, extra = {}) => runner('laptop', 'o/app-web', n, { labels: ['ci'], ...extra });
+  const db = (n, extra = {}) => runner('laptop', 'o/app-db', n, { labels: ['postgres'], ...extra });
+  const heavy = { workingLocally: true, lane: 'heavy' };
+  const dbRun = (ageMin, over = {}) => ({ id: 77, repo: 'o/app-db', labels: [...BASE, 'postgres'], queuedSinceMs: ageMin * MIN, cause: 'host-saturation', lanes: ['heavy'], ...over });
+  const webRun = (id, ageMin) => ({ id, repo: 'o/app-web', labels: [...BASE, 'ci'], queuedSinceMs: ageMin * MIN, cause: 'repo-capacity', lanes: ['heavy'] });
+  const step = (over) => decideTiers(input({ config: LANES, state: shedding(), ...over }));
+  const act = (r, action) => names(r.decision.actions.filter((a) => a.tier === 'primary'), action);
+  const awake = () => Array.from({ length: 6 }, (_, i) => web(i + 1, heavy));
+
+  test('replay 12-23: busy runners that chain jobs no longer keep an old run parked for hours', () => {
+    // Six awake runners of a repo with an endless queue, two parked ones of the
+    // primary-only repo. The hook runs four heavy jobs of ten minutes, first
+    // come first served; a runner that is not drained takes its next job in the
+    // gap between two steps, exactly as GitHub hands them out.
+    const STEP = 50 * SEC;
+    const JOB = 10 * MIN;
+    const fleetNow = [1, 2, 3, 4, 5, 6].map((n) => ({ make: (x) => web(n, x), repo: 'web', drain: null, job: { came: n, start: null } }))
+      .concat([1, 2].map((n) => ({ make: (x) => db(n, x), repo: 'db', drain: 'drained', job: null })));
+    let state = shedding();
+    let dbStartedAt = null;
+    let dbWaiting = true;
+    let maxRunning = 0;
+    let dbHeldMs = 0;
+    for (let now = NOW; now < NOW + 4 * 60 * MIN && dbStartedAt == null; now += STEP) {
+      // The host: jobs end, then the hook admits up to four, then runners that
+      // are online and free take a job.
+      for (const r of fleetNow) {
+        if (r.job?.start != null && now - r.job.start >= JOB) {
+          r.job = null;
+          if (r.drain) r.drain = 'drained';
+        }
+        if (!r.job && !r.drain && (r.repo === 'web' || dbWaiting)) {
+          r.job = { came: now, start: null };
+          if (r.repo === 'db') dbWaiting = false;
+        }
+      }
+      const running = () => fleetNow.filter((r) => r.job?.start != null).length;
+      for (const r of fleetNow.filter((x) => x.job && x.job.start == null).sort((a, b) => a.job.came - b.job.came)) {
+        if (running() < 4) r.job.start = now;
+      }
+      maxRunning = Math.max(maxRunning, running());
+      const dbJob = fleetNow.find((r) => r.repo === 'db' && r.job);
+      if (dbJob) {
+        if (dbJob.job.start != null) dbStartedAt = now;
+        else dbHeldMs += STEP;
+      }
+      const runners = fleetNow.map((r) => ({
+        ...r.make(r.job ? heavy : {}),
+        ...(r.drain ? { drainState: r.job ? 'draining' : 'drained', drainBy: DRAIN_OWNER, ...(r.job ? {} : { ghStatus: 'offline' }) } : {}),
+      }));
+      const age = (now - NOW) / MIN;
+      const queue = [
+        ...(dbWaiting ? [dbRun(20 + age)] : []),
+        ...[1, 2, 3, 4, 5, 6, 7, 8].map((id) => webRun(id, 10)),
+      ];
+      const r = decideTiers(input({ config: LANES, runners, queue, state, now }));
+      state = r.state;
+      for (const a of r.decision.actions) {
+        const it = fleetNow[runners.findIndex((x) => x.name === a.name)];
+        if (it) it.drain = a.action === 'drain' ? 'drained' : null;
+      }
+    }
+    assert.ok(dbStartedAt != null, 'the primary-only run never started in four hours');
+    assert.ok(dbStartedAt - NOW <= 45 * MIN, `started after ${(dbStartedAt - NOW) / MIN} min`);
+    assert.equal(maxRunning, 4, 'never more than the heavy cap');
+    assert.equal(dbHeldMs, 0, 'it waited in GitHub\'s queue, not in the hook against its own timeout');
+  });
+
+  test('past the wait the lane\'s busy runners stop after their job; nothing is released over the cap', () => {
+    const runners = fleet().filter((r) => r.hostId === 'studio').concat(awake(), [db(1, owned()), db(2, owned())]);
+    const early = step({ runners, queue: [dbRun(29), webRun(1, 200)] });
+    assert.deepEqual(act(early, 'drain'), [], 'under the wait nothing changes');
+    assert.deepEqual(early.decision.release.starving, []);
+    const r = step({ runners, queue: [dbRun(31), webRun(1, 200)] });
+    assert.deepEqual(act(r, 'drain'), awake().map((x) => x.name).sort());
+    assert.ok(r.decision.actions.filter((a) => a.action === 'drain').every((a) => /heavy lane reserved for run 77 \(app-db\), queued 31m/.test(a.reason)));
+    assert.deepEqual(act(r, 'resume'), [], 'the lane is full: its runner stays parked');
+    assert.deepEqual(r.decision.release.starving, [{ run: 77, repo: 'o/app-db', queuedForMs: 31 * MIN, lanes: ['heavy'] }]);
+  });
+
+  test('the slot that frees goes to that run, not to a newer one', () => {
+    const runners = [1, 2, 3].map((n) => web(n, { ...heavy, drainState: 'draining', drainBy: DRAIN_OWNER }))
+      .concat([web(4, owned()), web(5, owned()), db(1, owned()), db(2, owned())]);
+    const r = step({ runners, queue: [webRun(1, 25), dbRun(40), webRun(2, 5)] });
+    assert.deepEqual(act(r, 'resume'), ['laptop-app-db']);
+    assert.deepEqual(r.decision.release.runners, { 'laptop-app-db': 77 });
+  });
+
+  test('no reservation for a run an awake runner fits, one GitHub holds, or a lane with room', () => {
+    const parked = [db(1, owned())];
+    const starving = (runners, q) => step({ runners, queue: [q] }).decision.release.starving.length;
+    assert.equal(starving([...awake(), ...parked], dbRun(90)), 1);
+    assert.equal(starving([...awake(), ...parked, db(2, { workingLocally: true, lane: 'light' })], dbRun(90)), 0, 'a busy runner that fits takes it next');
+    assert.equal(starving([...awake(), ...parked, runner('studio', 'o/app-db', 1, { labels: ['postgres'] })], dbRun(90)), 0, 'an online standby runner fits');
+    assert.equal(starving([...awake(), ...parked], dbRun(90, { cause: 'concurrency-block' })), 0);
+    assert.equal(starving([...awake(), ...parked], dbRun(90, { lanes: ['light'] })), 0, 'the light lane has a slot: released, not reserved');
+  });
+
+  test('only the full lane\'s own members stop: a light repo and an operator\'s drain are left alone', () => {
+    const docs = runner('laptop', 'o/app-docs', 1, { workingLocally: true, lane: 'light' });
+    const pinned = web(7, { ...heavy, drainState: 'draining', drainBy: null });
+    const r = step({
+      runners: [...awake(), pinned, docs, db(1, owned())], queue: [dbRun(90)], repoLanes: { 'o/app-docs': { light: 95, heavy: 5, simulator: 0 } },
+    });
+    assert.deepEqual(act(r, 'drain'), awake().map((x) => x.name).sort());
+  });
+
+  test('FLEET_TIERS_STARVE_AFTER_S sets the wait; 0 turns it off', () => {
+    assert.equal(tiersConfigFromEnv({}).starveAfterMs, 30 * MIN);
+    assert.equal(tiersConfigFromEnv({ FLEET_TIERS_STARVE_AFTER_S: '600' }).starveAfterMs, 10 * MIN);
+    const config = { ...LANES, starveAfterMs: tiersConfigFromEnv({ FLEET_TIERS_STARVE_AFTER_S: '0' }).starveAfterMs };
+    const r = step({ config, runners: [...awake(), db(1, owned())], queue: [dbRun(600)] });
+    assert.deepEqual(act(r, 'drain'), []);
+    assert.deepEqual(r.decision.release.starving, []);
+  });
+});
+
 describe('12-05: lanes checked against the hook and GitHub, and light repos kept online', () => {
   // forge on 12-05: heavy 4/4 running with one more held, light 0/12, the
   // standby host's twins online (overflow active), agents' jobs light.

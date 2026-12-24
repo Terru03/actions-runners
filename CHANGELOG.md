@@ -47,6 +47,15 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **A job behind parked runners no longer waits for hours while newer jobs
+  start.** A busy primary runner took its repo's next job seconds after the last
+  one, between two steps of the tiers controller, so the heavy lane stayed over
+  its cap and no slot ever freed for a parked runner (2026-12-23: a job of a
+  primary-only repo queued over seven hours). A run only parked runners fit now
+  reserves its lane after `FLEET_TIERS_STARVE_AFTER_S` (1800): busy runners in
+  that lane stop after their current job, and the next free slot goes to the
+  oldest run. No cap changes; `0` turns it off.
+
 - **`cleanup.sh` removes a checkout whose `.git` has grown far past its
   repository.** CI checkouts are partial clones (`blob:none`) with `gc.auto=0`,
   so every job adds packs and nothing joins them. On ultra (2026-12-21) one idle

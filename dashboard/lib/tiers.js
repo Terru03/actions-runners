@@ -21,6 +21,11 @@
 //             where it does. While its lane sheds, the controller brings
 //             parked runners back one per free slot, for the oldest queued
 //             run first, so the hook rarely holds anything.
+//   reserved  a lane a long-queued run is owed the next slot of. Busy runners
+//             chain jobs between two steps, so a lane can stay over its cap
+//             for hours and never free a slot for a parked runner. Once a run
+//             only parked runners fit has waited starveAfterMs, the lane's busy
+//             runners stop after their current job until that run has a slot.
 //
 // A host that CANNOT ADMIT (its hook would hold every job: the disk floor,
 // lib/admit-gate.js) gets no runner online at all, floor runners included,
@@ -81,6 +86,15 @@ export const TIERS_DEFAULTS = {
   // (2026-10-16, ultra drained: homelake release-check timed out at 30 min
   // after a 26 min hold for a 4 min job; `words` died at 10 min six times).
   park: true,
+  // A queued run that only parked primary runners fit reserves its lane after
+  // waiting this long (0: never). Until it is released, the lane's busy runners
+  // are drained too, so each stops after its current job instead of taking its
+  // repo's next one: the lane then falls below its cap and the free slot goes to
+  // the oldest run. On forge 12-23 a primary-only repo's `postgres 17` job
+  // waited over seven hours behind this: 117 of the 155 heavy jobs that started
+  // meanwhile were taken within a minute of the same runner's last job, between
+  // two steps, so those runners were never seen idle and never drained.
+  starveAfterMs: 1_800_000,
   // Self-drain has hysteresis, because the cap is the lane's normal operating
   // point: with a build cap of 2 the lane crosses it every time a job starts or
   // ends, and with no hold each crossing drained or resumed ~50 runners
@@ -195,6 +209,7 @@ export function tiersConfigFromEnv(env = {}, { localHostId = null } = {}) {
     primaryStaleMs: s('FLEET_TIERS_PRIMARY_STALE_S', TIERS_DEFAULTS.primaryStaleMs),
     selfDrain: String(env.FLEET_TIERS_SELF_DRAIN ?? '1') !== '0',
     park: String(env.FLEET_TIERS_PARK ?? '1') !== '0',
+    starveAfterMs: s('FLEET_TIERS_STARVE_AFTER_S', TIERS_DEFAULTS.starveAfterMs),
     selfDrainAfterMs: s('FLEET_TIERS_SELF_DRAIN_AFTER_S', TIERS_DEFAULTS.selfDrainAfterMs),
     selfResumeAfterMs: s('FLEET_TIERS_SELF_RESUME_AFTER_S', TIERS_DEFAULTS.selfResumeAfterMs),
     selfMinHoldMs: s('FLEET_TIERS_SELF_MIN_HOLD_S', TIERS_DEFAULTS.selfMinHoldMs),
@@ -867,8 +882,19 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
   // nothing extra: its Worker counts as heavy from the next step on, so no
   // further heavy run is released, and the job waits in the hook as it would
   // have before. Each release is one runner for one queued run.
+  //
+  // Slots alone are not a fair order: a runner that stays awake never asks for
+  // one. A run that only parked runners fit, and that has waited starveAfterMs
+  // with no slot in its lane, reserves the lane: below, that lane's busy runners
+  // are drained to stop after their job. It is still released only into a free
+  // slot, so the cap holds and it spends none of its own timeout in the hook.
+  // A run an awake runner fits (busy or idle, on either host) is not starved:
+  // that runner takes it next.
   const slotted = new Map();
   const slots = {};
+  const reserved = new Map();
+  const starving = [];
+  const awakeFor = (q) => [...primaryRunners, ...standbyRunners].some((r) => jobFits(q, r) && online(r) && !r.drainState);
   if (park) {
     for (const [k, l] of Object.entries(lanes)) slots[k] = primaryBlocked ? 0 : Math.max(0, l.cap - l.busy);
     // The lanes one job of `lane` on runner r takes a slot in.
@@ -902,7 +928,14 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
         .map((lane) => meter(r, lane))
         .filter((x) => !twinOf(r) || x.includes('light'))
         .find((x) => x.every((k) => slots[k] > 0));
-      if (!ks) continue;
+      if (!ks) {
+        if (cfg.starveAfterMs > 0 && (q.queuedSinceMs ?? 0) >= cfg.starveAfterMs && !primaryBlocked && !awakeFor(q)) {
+          const full = [...new Set((q.lanes?.length ? q.lanes : ['heavy']).flatMap((lane) => meter(r, lane)))].filter((k) => slots[k] <= 0);
+          for (const k of full) if (!reserved.has(k)) reserved.set(k, q);
+          starving.push({ run: q.id, repo: q.repo, queuedForMs: q.queuedSinceMs, lanes: full });
+        }
+        continue;
+      }
       spend(ks);
       slotted.set(r.name, q.id);
     }
@@ -936,7 +969,16 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
     // them as slots free. Idle only for a lane at cap, whose jobs start in
     // minutes; a busy runner on a primary that cannot admit is drained too (it
     // stops when its job ends), or it takes the next job to hold it.
-    if ((busy(p) && lane !== 'admission') || !online(p)) continue;
+    // So is one in a lane a starved run has reserved.
+    if (!online(p)) continue;
+    if (busy(p) && lane !== 'admission') {
+      const k = lanesOf(p).find((x) => reserved.has(x) && shed[x].on && lanes[x].atCap);
+      if (k) {
+        const q = reserved.get(k);
+        want(p, 'drain', 'primary', `${k} lane reserved for run ${q.id} (${String(q.repo).split('/').pop()}), queued ${secs(q.queuedSinceMs)} behind parked runners: stops after its current job`);
+      }
+      continue;
+    }
     if (!twin) {
       if (!park) {
         deferred.push({ name: p.name, reason: 'no online standby twin' });
@@ -1009,7 +1051,8 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
       },
       // Parked runners kept or brought online this step, by the queued run
       // each one's slot is for, and the lane slots left over.
-      release: park ? { slots, runners: Object.fromEntries(slotted) } : null,
+      // `starving`: the runs a lane is reserved for, oldest first.
+      release: park ? { slots, runners: Object.fromEntries(slotted), starving } : null,
       // Standby runners no runner outside the overflow tier can stand in for,
       // kept online like the floor.
       sole: [...soleNames].sort(),

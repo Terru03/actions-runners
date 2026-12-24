@@ -154,6 +154,48 @@ minimum hold), every parked runner comes back as before. The decision's
 `release` block shows the slots left and which runner each slot is for.
 `FLEET_TIERS_PARK=0` restores the old rule.
 
+### A run that waits too long reserves its lane
+
+Free slots are a fair order only among runs that wait for one. A runner that is
+awake and busy never does: when its job ends it takes its repo's next queued job
+within seconds, between two controller steps, so it is never seen idle and never
+drained. While enough runners chain like that, the lane stays over its cap, no
+slot is ever free, and a parked repo's run waits however old it is.
+
+On 2026-12-23 forge's heavy lane read 4/4 with up to 15 more jobs held for hours.
+A `postgres 17` job of a primary-only repo, queued at 19:40Z, was still queued at
+02:40Z the next day with its three runners parked. Of the 155 heavy jobs that
+started from 19:40Z to 02:00Z, 117 were taken within a minute of the same
+runner's last job, 30 by a runner just released for a slot (112 of the 119
+releases came while the heavy lane was full, so for a light run, and GitHub can
+hand such a runner a heavy job), and 8 by one that was online and idle.
+
+So a queued run **reserves** its lane when all of these hold:
+
+- it has waited `FLEET_TIERS_STARVE_AFTER_S` (30 min);
+- a parked primary runner with no standby twin fits it, and no runner that is
+  awake does, busy or idle, on either host (an awake one takes it next);
+- its lane has no free slot, and GitHub is not the one holding it.
+
+While a lane is reserved, its **busy** runners are drained too, with the reason
+`heavy lane reserved for run ...`. Each finishes the job it has, held or
+running, and stops instead of taking another. The lane falls below its cap, and
+the slot goes to the oldest run by the rules above. The reservation ends when the
+run is released; the runners it stopped are parked like any other and come back
+one per free slot.
+
+It changes the order, not the amount. The run is still released only into a free
+slot, so the cap holds and it spends none of its `timeout-minutes` in the hook.
+Jobs already held in the hook go first, because their timeouts are running: the
+wait ends after those, not at once. A light repo's runners are no members of the
+heavy lane and are left alone, as is an operator's drain.
+
+The cost is throughput while a lane is reserved: with no held job ready to take
+over, a freed slot stands empty for up to a step plus a runner start (about a
+minute). `decision.release.starving` lists the runs a lane is reserved for, and
+the log line adds `heavy reserved for <repo> run <id> (queued <n>m)`.
+`FLEET_TIERS_STARVE_AFTER_S=0` turns it off.
+
 ### Two lanes, when the hook enforces them
 
 With `FLEET_ADMIT_LANES=enforce` the hook meters `heavy` and `light` jobs on
