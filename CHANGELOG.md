@@ -54,7 +54,8 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   primary-only repo queued over seven hours). A run only parked runners fit now
   reserves its lane after `FLEET_TIERS_STARVE_AFTER_S` (1800): busy runners in
   that lane stop after their current job, and the next free slot goes to the
-  oldest run. No cap changes; `0` turns it off.
+  oldest run. A run with no known job (one GitHub lists as queued for days) never
+  reserves and comes last for a slot. No cap changes; `0` turns it off.
 
 - **`cleanup.sh` removes a checkout whose `.git` has grown far past its
   repository.** CI checkouts are partial clones (`blob:none`) with `gc.auto=0`,

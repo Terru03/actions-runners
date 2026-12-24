@@ -175,7 +175,18 @@ So a queued run **reserves** its lane when all of these hold:
 - it has waited `FLEET_TIERS_STARVE_AFTER_S` (30 min);
 - a parked primary runner with no standby twin fits it, and no runner that is
   awake does, busy or idle, on either host (an awake one takes it next);
-- its lane has no free slot, and GitHub is not the one holding it.
+- its lane has no free slot, and GitHub is not the one holding it;
+- one of its queued jobs is known;
+- it has not had a slot within the same wait.
+
+The last two keep a reservation from lasting forever. The first deploy, on
+2026-12-24, was rolled back after two minutes: GitHub still listed five runs from
+12-07 as queued with no job at all, and the lane was reserved for the oldest. No
+runner can start such a run, so the reservation would never have ended. A run
+with no known job now also stands behind every run that has one when slots are
+given out. A run GitHub holds for a concurrency group reads as waiting for the
+host while its runners are parked; it gets a slot, does not start, and may
+reserve again only after another full wait.
 
 While a lane is reserved, its **busy** runners are drained too, with the reason
 `heavy lane reserved for run ...`. Each finishes the job it has, held or

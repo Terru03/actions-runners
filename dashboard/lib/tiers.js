@@ -890,10 +890,26 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
   // slot, so the cap holds and it spends none of its own timeout in the hook.
   // A run an awake runner fits (busy or idle, on either host) is not starved:
   // that runner takes it next.
+  //
+  // Two kinds of queued run would hold a reservation forever, since no runner can
+  // start them, and stop the lane for everyone else. Both were live on forge when
+  // this first ran (12-24: five runs GitHub had listed as queued for 16 days with
+  // no job at all):
+  //  - one with no job known (no labels): it stands behind every run that has
+  //    one, and never reserves;
+  //  - one GitHub holds itself (a concurrency group), which reads as waiting for
+  //    a host while its runners are parked: its wait counts from the last step it
+  //    had a slot, so it reserves again only after another starveAfterMs.
   const slotted = new Map();
   const slots = {};
   const reserved = new Map();
   const starving = [];
+  const slotAt = {};
+  for (const q of queue) if (prev.slotAt?.[q.id] != null) slotAt[q.id] = clock(prev.slotAt[q.id]);
+  const jobKnown = (q) => (q.labels ?? []).length > 0;
+  const starved = (q) => cfg.starveAfterMs > 0 && jobKnown(q)
+    && Math.min(q.queuedSinceMs ?? 0, now - (slotAt[q.id] ?? -Infinity)) >= cfg.starveAfterMs
+    && !primaryBlocked && !awakeFor(q);
   const awakeFor = (q) => [...primaryRunners, ...standbyRunners].some((r) => jobFits(q, r) && online(r) && !r.drainState);
   if (park) {
     for (const [k, l] of Object.entries(lanes)) slots[k] = primaryBlocked ? 0 : Math.max(0, l.cap - l.busy);
@@ -915,7 +931,8 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
     // `servable` leaves out runs GitHub itself is holding (concurrency-block,
     // which lib/queue-cause.js now reports only while a runner that fits is
     // idle and online): a slot kept for one would sit unused.
-    const waiting = [...servable].sort((a, b) => (b.queuedSinceMs ?? 0) - (a.queuedSinceMs ?? 0));
+    const waiting = [...servable].sort((a, b) => (Number(jobKnown(b)) - Number(jobKnown(a)))
+      || ((b.queuedSinceMs ?? 0) - (a.queuedSinceMs ?? 0)));
     for (const q of waiting) {
       const fit = primaryRunners.filter((r) => jobFits(q, r) && parkable(r) && !slotted.has(r.name));
       const order = (xs) => xs.find((x) => !x.drainState)
@@ -929,7 +946,7 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
         .filter((x) => !twinOf(r) || x.includes('light'))
         .find((x) => x.every((k) => slots[k] > 0));
       if (!ks) {
-        if (cfg.starveAfterMs > 0 && (q.queuedSinceMs ?? 0) >= cfg.starveAfterMs && !primaryBlocked && !awakeFor(q)) {
+        if (starved(q)) {
           const full = [...new Set((q.lanes?.length ? q.lanes : ['heavy']).flatMap((lane) => meter(r, lane)))].filter((k) => slots[k] <= 0);
           for (const k of full) if (!reserved.has(k)) reserved.set(k, q);
           starving.push({ run: q.id, repo: q.repo, queuedForMs: q.queuedSinceMs, lanes: full });
@@ -938,6 +955,7 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
       }
       spend(ks);
       slotted.set(r.name, q.id);
+      slotAt[q.id] = now;
     }
   }
 
@@ -1020,7 +1038,7 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
 
   const nextState = {
     overflow, since, reason, entryReason, atCapSince, freeSince, quietSince, shed, admit, pending, sole: [...soleNames].sort(),
-    phantomSince, disagreeSince, evidenceAt,
+    phantomSince, disagreeSince, evidenceAt, slotAt,
   };
   return {
     state: nextState,

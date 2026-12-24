@@ -1206,6 +1206,8 @@ describe('a run only parked runners fit reserves its lane once it has waited lon
       const age = (now - NOW) / MIN;
       const queue = [
         ...(dbWaiting ? [dbRun(20 + age)] : []),
+        // Leftovers GitHub lists as queued for days with no job (12-24).
+        ...[91, 92, 93, 94, 95].map((id) => ({ id, repo: 'o/app-db', labels: [], queuedSinceMs: 16 * 24 * 60 * MIN, cause: 'host-saturation', lanes: null })),
         ...[1, 2, 3, 4, 5, 6, 7, 8].map((id) => webRun(id, 10)),
       ];
       const r = decideTiers(input({ config: LANES, runners, queue, state, now }));
@@ -1258,6 +1260,36 @@ describe('a run only parked runners fit reserves its lane once it has waited lon
       runners: [...awake(), pinned, docs, db(1, owned())], queue: [dbRun(90)], repoLanes: { 'o/app-docs': { light: 95, heavy: 5, simulator: 0 } },
     });
     assert.deepEqual(act(r, 'drain'), awake().map((x) => x.name).sort());
+  });
+
+  test('12-24: a leftover run with no job never reserves, and stands behind every run that has one', () => {
+    // GitHub still listed five runs from 12-07 as queued with no jobs, so no labels.
+    const leftover = { id: 9, repo: 'o/app-api', labels: [], queuedSinceMs: 16 * 24 * 60 * MIN, cause: 'host-saturation', lanes: null };
+    const parked = [runner('laptop', 'o/app-api', 1, owned()), db(1, owned())];
+    const alone = step({ runners: [...awake(), ...parked], queue: [leftover, webRun(1, 5)] });
+    assert.deepEqual(alone.decision.release.starving, []);
+    assert.deepEqual(act(alone, 'drain'), []);
+    const both = step({ runners: [...awake(), ...parked], queue: [leftover, dbRun(40)] });
+    assert.deepEqual(both.decision.release.starving.map((x) => x.run), [77]);
+    // One heavy slot frees: the real job gets it, not the older leftover.
+    const three = [1, 2, 3].map((n) => web(n, heavy));
+    const freed = step({ runners: [...three, ...parked], queue: [leftover, dbRun(40)] });
+    assert.deepEqual(freed.decision.release.runners, { 'laptop-app-db': 77 });
+  });
+
+  test('a run that had a slot and did not start reserves again only after another full wait', () => {
+    const three = [1, 2, 3].map((n) => web(n, heavy));
+    const given = step({ runners: [...three, db(1, owned())], queue: [dbRun(40)] });
+    assert.deepEqual(given.decision.release.runners, { 'laptop-app-db': 77 });
+    assert.deepEqual(given.state.slotAt, { 77: NOW });
+    const later = (min) => {
+      const now = NOW + min * MIN;
+      return step({ now, state: { ...shedding(), evidenceAt: { heavy: now }, slotAt: given.state.slotAt }, runners: [...awake(), db(1, owned())], queue: [dbRun(40 + min)] });
+    };
+    assert.deepEqual(later(29).decision.release.starving, []);
+    assert.deepEqual(act(later(29), 'drain'), []);
+    assert.deepEqual(later(31).decision.release.starving.map((x) => x.run), [77]);
+    assert.deepEqual(step({ state: given.state, runners: awake(), queue: [] }).state.slotAt, {}, 'forgotten once it leaves the queue');
   });
 
   test('FLEET_TIERS_STARVE_AFTER_S sets the wait; 0 turns it off', () => {
