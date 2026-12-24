@@ -225,6 +225,10 @@ the hook does.
 - A queued run is released into the lane of its queued jobs, only while that
   lane and the total have a free slot. Light runs keep moving while the heavy
   lane is full.
+- A run whose queued jobs ask for different labels stands in the queue once per
+  label set (`queueEntries`), each entry with its own jobs' lanes and its own
+  queue cause. Slots, wake-ups, the night rule and reservations work per entry
+  (see "One run, several label sets" below).
 - An idle runner sheds while either lane is at cap, because GitHub may hand it
   a job of either kind; a runner kept online for a queued light run is not
   parked. Two exceptions since 12-05: a runner of a **light repo** is no member
@@ -255,6 +259,12 @@ the hook does.
   the hook as it would have before. Each release is one runner for one run, so
   this costs at most one held job per release.
 
+- A Simulator runner's job is never light, whatever the job does: the hook puts
+  it in the Simulator lane by the runner's name (`FLEET_SIMULATOR_RUNNERS`), so
+  it needs a heavy slot and a Simulator slot, and the controller releases it
+  only into those. A repo whose runners are all Simulator runners has no light
+  jobs, and free light slots do nothing for it.
+
 On 12-02 the single lane read forge 10/8 (six heavy jobs held), released
 nothing, and kept 65 of 75 runners parked while the light lane sat empty and
 48 runs queued. `FLEET_TIERS_BUILD_CAP`, when set, still overrides: the
@@ -272,6 +282,40 @@ Two costs. A parked repo's next job starts a tick plus a runner start later
 (about 15–30 s) than a held one would have been admitted. And if fleetd stops,
 parked runners stay parked until it is back, where twin drains at least left
 the twin serving.
+
+### One run, several label sets
+
+Until 2026-12-24 a queued run stood in the queue once, with the labels of its
+first queued job and the lanes of all of them. A jerv run whose first queued job
+asked for `ultra` therefore fitted no runner on forge, and its light `ci` jobs
+got no slot there while forge's `ci` runners sat parked and the light lane had
+room. The reverse could happen too: a runner released into the light lane for a
+light job only another runner can take.
+
+Of 11,665 light jobs of mixed repos from 12-10 to 12-24, 2,590 waited over ten
+minutes in GitHub's queue, all with light slots free on forge. What their
+runners on forge were doing:
+
+| | Jobs |
+|---|---|
+| Every fitting runner busy, running or held in the hook (homelake 1,331) | 1,668 |
+| No runner on forge carries the job's labels | 798 |
+| A fitting runner parked for over ten minutes | 124 |
+
+Of the 124, 53 were jerv's and hidden this way; most of the others were waiting
+out a drain of the whole host on 12-13. Replayed over the same two weeks (a
+sample every four minutes), the samples in which a queued light jerv job had a
+fitting runner on forge that was given to nothing fall from 147 to 13, and in
+the 13 the total was at its cap. Heavy releases are the same, 106 and 106. No
+other repo changes by more than two samples.
+
+A runner released for a light job can still be handed a heavy one. Over the same
+two weeks, of the releases made while the heavy lane was full, that happened to 3
+of 687 when the repo had no heavy job queued and to 335 of 678 when it had one.
+Refusing the release while the repo already has a job held in the hook would
+have spared 98 of those holds and kept 112 light jobs waiting, so there is no
+such rule: the job counts heavy from the next step, no heavy run is released on
+top of it, and the hook's timeout budget covers its hold.
 
 ### Evidence and self-checks
 

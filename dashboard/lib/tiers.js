@@ -254,6 +254,51 @@ const covers = (have, need) => {
 const secs = (ms) => (ms >= 120_000 ? `${Math.round(ms / 60_000)}m` : `${Math.round(ms / 1000)}s`);
 
 /**
+ * A queued run as the controller's queue sees it: one entry per label set its
+ * queued self-hosted jobs ask for, each with those jobs' lanes only.
+ *
+ * One entry per run, carrying its first queued job's labels, hid the others: a
+ * jerv run whose first queued job asked for `ultra` fitted no runner on forge,
+ * so its light `ci` jobs got no slot there while forge's `ci` runners sat parked
+ * and the light lane had room (53 jobs over 10 min each, 2026-12-10..24). The
+ * lanes came from all of the run's jobs, so the opposite could happen too: a
+ * runner released into the light lane for a job it cannot take.
+ *
+ * @param {object} q - the snapshot's queued run: { id, repo, labels, queuedSinceMs, cause }
+ * @param {object[]|null} jobs - the run's jobs: { name, status, labels }
+ * @param {object} [opts]
+ * @param {(repo: string, job: string) => ('heavy'|'light')} [opts.laneOf] -
+ *   null: the hook enforces no lanes
+ * @param {(labels: string[]) => (string|null)} [opts.causeOf] - the queue cause
+ *   judged on these labels. `q.cause` was judged on the first queued job's.
+ * @returns {object[]} decideTiers() queue entries; `key` tells a run's apart
+ */
+export function queueEntries(q, jobs, { laneOf = null, causeOf = null } = {}) {
+  const base = { id: q.id, repo: q.repo, queuedSinceMs: q.queuedSinceMs ?? 0 };
+  const lanesOf = (js) => {
+    const lanes = laneOf ? [...new Set(js.filter((j) => j.name).map((j) => laneOf(q.repo, j.name)))] : [];
+    return lanes.length ? lanes : null;
+  };
+  const queued = (jobs ?? []).filter((j) => j.status === 'queued');
+  const groups = new Map();
+  for (const j of queued) {
+    const labels = lower(j.labels);
+    if (!labels.includes('self-hosted')) continue;
+    const key = [...new Set(labels)].sort().join(',');
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(j);
+  }
+  if (!groups.size) return [{ ...base, key: `${q.repo}#${q.id}`, labels: q.labels ?? [], cause: q.cause ?? null, lanes: lanesOf(queued) }];
+  return [...groups].map(([key, js], i) => ({
+    ...base,
+    key: `${q.repo}#${q.id}:${key}`,
+    labels: js[0].labels,
+    cause: (i === 0 || !causeOf ? q.cause : causeOf(js[0].labels)) ?? null,
+    lanes: lanesOf(js),
+  }));
+}
+
+/**
  * Which of the verdict's open rungs are about the primary host.
  *
  * The ladder is fleet-wide. disk-floor and saturated are read from the
@@ -308,8 +353,10 @@ export function primaryRungs(verdict, runnerStates, { primaryId, primaryIsLocal,
  *   drainBy, ephemeral, lane }
  *   `lane`: 'heavy' or 'light', the hook's lane for the job the runner has now
  *   (null: none, or not known, which counts as heavy as in the hook).
- * @param {object[]} input.queue    - queued runs: { id, repo, labels, queuedSinceMs, cause, lanes }
- *   `lanes`: the lanes of the run's queued jobs ('heavy', 'light'); missing is heavy.
+ * @param {object[]} input.queue    - queued runs, one entry per label set (queueEntries()):
+ *   { id, key, repo, labels, queuedSinceMs, cause, lanes }
+ *   `lanes`: the lanes of its queued jobs ('heavy', 'light'); missing is heavy.
+ *   `key`: tells two entries of one run apart; missing is the run id.
  * @param {object|null} [input.hook] - the primary's admission hook as its log
  *   says now: { runners: { [name]: { lane, waiting } } }, each runner whose
  *   newest line admitted or is holding a job. Null: not known (the lane counts
@@ -602,6 +649,8 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
   };
 
   // ---- queue -----------------------------------------------------------------
+  const keyOf = (q) => q.key ?? q.id;
+  const runCount = (qs) => new Set(qs.map((q) => q.id)).size;
   const jobFits = (q, r) => r.repo === q.repo && covers(r.labels, q.labels ?? []);
   const idlePrimaryFor = (q) => primaryRunners.some((r) => jobFits(q, r) && online(r) && !r.drainState && !busy(r));
   // Only work the fleet could actually run counts. A run waiting for a label
@@ -653,7 +702,7 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
   }
   if (stuck.length) {
     const repos = [...new Set(stuck.map((q) => String(q.repo).split('/').pop()))];
-    triggers.push({ id: 'queue-age', detail: `${stuck.length} run(s) queued over ${secs(cfg.queueAgeMs)} with no idle primary runner: ${repos.slice(0, 4).join(', ')}` });
+    triggers.push({ id: 'queue-age', detail: `${runCount(stuck)} run(s) queued over ${secs(cfg.queueAgeMs)} with no idle primary runner: ${repos.slice(0, 4).join(', ')}` });
   }
 
   const anyLaneAtCap = Object.values(lanes).some((l) => l.atCap);
@@ -691,7 +740,7 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
   } else if (overflow === 'active') {
     const notQuiet = [
       ...Object.entries(lanes).filter(([, l]) => l.atCap).map(([k, l]) => `${k} lane ${l.running}/${l.cap}`),
-      ...(tierQueue.length ? [`${tierQueue.length} run(s) queued`] : []),
+      ...(tierQueue.length ? [`${runCount(tierQueue)} run(s) queued`] : []),
     ];
     reason = notQuiet.length
       ? `no trigger now; not quiet: ${notQuiet.join(', ')}`
@@ -746,8 +795,8 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
         .map((q) => ({ q, only: !elsewhere(q) }))
         .filter(({ q, only }) => only || (overflow === 'active' && overflowRunners.some((r) => r.hostId === h.id && jobFits(q, r))))
         .sort((a, b) => (Number(b.only) - Number(a.only)) || ((b.q.queuedSinceMs ?? 0) - (a.q.queuedSinceMs ?? 0)));
-      let waitingN = 0;
-      let onlyWaiting = 0;
+      const waitingRuns = new Set();
+      const onlyRuns = new Set();
       for (const { q, only } of wanted) {
         const fit = left > 0 && usableHost(h.id)
           ? mine.filter((r) => jobFits(q, r) && !operatorDrained(r) && !busy(r) && !nightSlot.has(r.name))
@@ -756,14 +805,14 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
           ?? fit.find((x) => pending[x.name]?.action === 'resume')
           ?? fit.find(own);
         if (!r) {
-          waitingN += 1;
-          if (only) onlyWaiting += 1;
+          waitingRuns.add(q.id);
+          if (only) onlyRuns.add(q.id);
           continue;
         }
         nightSlot.set(r.name, q.id);
         left -= 1;
       }
-      nightHosts[h.id] = { id: h.id, name: h.name ?? h.id, busy: busyN, maxBusy: nightMax, slots, waiting: waitingN, onlyWaiting };
+      nightHosts[h.id] = { id: h.id, name: h.name ?? h.id, busy: busyN, maxBusy: nightMax, slots, waiting: waitingRuns.size, onlyWaiting: onlyRuns.size };
     }
   }
   // What the rule wants for one standby runner: { action, why } (action null:
@@ -881,7 +930,8 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
   // match, so one released for a light run can take a heavy one. That costs
   // nothing extra: its Worker counts as heavy from the next step on, so no
   // further heavy run is released, and the job waits in the hook as it would
-  // have before. Each release is one runner for one queued run.
+  // have before. Each release is one runner for one queue entry: a run's jobs
+  // that ask for different labels are different entries (queueEntries()).
   //
   // Slots alone are not a fair order: a runner that stays awake never asks for
   // one. A run that only parked runners fit, and that has waited starveAfterMs
@@ -905,10 +955,10 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
   const reserved = new Map();
   const starving = [];
   const slotAt = {};
-  for (const q of queue) if (prev.slotAt?.[q.id] != null) slotAt[q.id] = clock(prev.slotAt[q.id]);
+  for (const q of queue) if (prev.slotAt?.[keyOf(q)] != null) slotAt[keyOf(q)] = clock(prev.slotAt[keyOf(q)]);
   const jobKnown = (q) => (q.labels ?? []).length > 0;
   const starved = (q) => cfg.starveAfterMs > 0 && jobKnown(q)
-    && Math.min(q.queuedSinceMs ?? 0, now - (slotAt[q.id] ?? -Infinity)) >= cfg.starveAfterMs
+    && Math.min(q.queuedSinceMs ?? 0, now - (slotAt[keyOf(q)] ?? -Infinity)) >= cfg.starveAfterMs
     && !primaryBlocked && !awakeFor(q);
   const awakeFor = (q) => [...primaryRunners, ...standbyRunners].some((r) => jobFits(q, r) && online(r) && !r.drainState);
   if (park) {
@@ -955,7 +1005,7 @@ export function decideTiers({ config, now, state = null, primary, standby = [], 
       }
       spend(ks);
       slotted.set(r.name, q.id);
-      slotAt[q.id] = now;
+      slotAt[keyOf(q)] = now;
     }
   }
 

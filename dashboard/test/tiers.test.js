@@ -2,6 +2,7 @@ import { test, describe } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   decideTiers,
+  queueEntries,
   tiersConfigFromEnv,
   tiersLaneCaps,
   primaryRungs,
@@ -1593,5 +1594,112 @@ describe('the night rule on standby hosts (FLEET_TIERS_NIGHT_MODE)', () => {
     const tiersOff = step({ runners: fleet(resting()), night: NIGHT, config: { ...CONFIG, mode: 'off' } });
     assert.deepEqual(names(tiersOff.decision.actions, 'drain'), []);
     assert.equal(tiersOff.decision.night.active, false);
+  });
+});
+
+// 2026-12-10..24: 53 of jerv's light jobs waited over ten minutes on forge with
+// its runners parked and the light lane nearly empty. The run stood in the queue
+// with its first queued job's labels, and that job asked for `ultra`.
+describe('a run whose queued jobs ask for different labels', () => {
+  const LANES = { ...CONFIG, park: true, floorRepos: [], caps: { build: 8, simulator: 2, heavy: 4, light: 12, total: 14 } };
+  const shedding = (now = NOW) => ({
+    overflow: 'active', since: now - 60 * MIN, reason: 'busy', pending: {},
+    atCapSince: { heavy: now - 20 * MIN }, freeSince: { light: now - 60 * MIN, total: now - 60 * MIN, simulator: now - 60 * MIN },
+    shed: {
+      heavy: { on: true, since: now - 19 * MIN }, light: { on: false, since: null },
+      total: { on: false, since: null }, simulator: { on: false, since: null },
+    },
+    evidenceAt: { heavy: now },
+  });
+  const job = (name, labels, status = 'queued') => ({ name, status, labels: ['self-hosted', 'macOS', ...labels] });
+  const laneOf = (repo, name) => (/^(build|admin)/.test(name) ? 'heavy' : 'light');
+  const RUN = { id: 5, repo: 'o/app-web', labels: ['self-hosted', 'macOS', 'ultra'], queuedSinceMs: 12 * MIN, cause: 'repo-capacity' };
+  const JOBS = [job('admin', ['ultra']), job('checks', ['ci']), job('build', ['ci']), job('contracts', ['ci'], 'completed')];
+  const entries = (over = {}, jobs = JOBS) => queueEntries({ ...RUN, ...over }, jobs, { laneOf, causeOf: () => 'host-saturation' });
+  const heavy = { workingLocally: true, lane: 'heavy' };
+  // The primary's heavy lane is full of another repo's jobs; app-web's two
+  // runners there are parked; its `ultra` runner is on the standby host, busy.
+  const host = (over = {}) => [
+    ...[1, 2, 3, 4].map((n) => runner('laptop', 'o/app-api', n, { labels: ['ci'], ...heavy })),
+    runner('laptop', 'o/app-web', 1, { labels: ['ci'], ...owned(), ...over }),
+    runner('laptop', 'o/app-web', 2, { labels: ['ci'], ...owned(), ...over }),
+    runner('studio', 'o/app-web', 1, { labels: ['ultra'], workingLocally: true }),
+  ];
+  const step = (over) => decideTiers(input({ config: LANES, state: shedding(over.now), ...over }));
+  const resumed = (r) => names(r.decision.actions.filter((a) => a.tier === 'primary'), 'resume');
+
+  test('queueEntries: one entry per label set, each with its own lanes and cause', () => {
+    const e = entries();
+    assert.deepEqual(e.map((x) => [x.id, x.labels.at(-1), x.lanes, x.cause]), [
+      [5, 'ultra', ['heavy'], 'repo-capacity'],
+      [5, 'ci', ['light', 'heavy'], 'host-saturation'],
+    ]);
+    assert.equal(new Set(e.map((x) => x.key)).size, 2);
+    const reordered = entries({}, [...JOBS].reverse());
+    assert.deepEqual(new Set(reordered.map((x) => x.key)), new Set(e.map((x) => x.key)), 'a key does not depend on the job order');
+  });
+
+  test('queueEntries: no job known, only GitHub-hosted jobs, no lanes', () => {
+    assert.deepEqual(entries({ labels: [] }, null).map((x) => [x.labels, x.lanes, x.cause]), [[[], null, 'repo-capacity']]);
+    const hosted = entries({ labels: ['macos-latest'], cause: 'github-hosted' }, [{ name: 'x', status: 'queued', labels: ['macos-latest'] }]);
+    assert.deepEqual(hosted.map((x) => [x.labels, x.cause]), [[['macos-latest'], 'github-hosted']]);
+    assert.deepEqual(queueEntries(RUN, JOBS).map((x) => x.lanes), [null, null]);
+  });
+
+  test('its light job gets a parked runner while the heavy lane is full, whichever job comes first', () => {
+    const asOneEntry = step({ runners: host(), queue: [{ ...RUN, lanes: ['heavy', 'light'] }] });
+    assert.deepEqual(resumed(asOneEntry), [], 'the flaw: the first job\'s labels fit no primary runner');
+    for (const jobs of [JOBS, [...JOBS].reverse()]) {
+      const r = step({ runners: host(), queue: entries({}, jobs) });
+      assert.deepEqual(resumed(r), ['laptop-app-web'], 'one runner for the one entry that fits');
+      assert.equal(r.decision.release.slots.light, 11);
+      assert.equal(r.decision.release.slots.heavy, 0);
+    }
+  });
+
+  test('a job the primary cannot take no longer lends its lane to one it can', () => {
+    const jobs = [job('build', ['ci']), job('checks', ['ultra'])];
+    const r = step({ runners: host(), queue: entries({}, jobs) });
+    assert.deepEqual(resumed(r), [], 'only the heavy job fits here, and the heavy lane is full');
+  });
+
+  test('GitHub hands the released runner the heavy job: it counts heavy, and no heavy run is released', () => {
+    const now = NOW + MIN;
+    const runners = host().map((r) => (r.name === 'laptop-app-web' ? { ...r, ...heavy, ghBusy: true, drainState: null, drainBy: null, ghStatus: 'online' } : r));
+    const r = step({ now, runners, queue: [...entries({}, JOBS.filter((j) => j.name !== 'build')), { id: 6, key: 'other', repo: 'o/app-web', labels: ['ci'], queuedSinceMs: 40 * MIN, cause: 'host-saturation', lanes: ['heavy'] }] });
+    assert.equal(r.decision.lanes.heavy.running, 4);
+    assert.equal(r.decision.lanes.heavy.held, 1);
+    assert.deepEqual(Object.values(r.decision.release.runners), [5], 'the light entry only');
+  });
+
+  test('the disk floor and a full total still give it nothing', () => {
+    const primary = { id: 'laptop', lastHeartbeat: NOW, memPressure: 'normal', rungs: [], cannotAdmit: { reason: '140 GB disk free, below the 150 GB floor' } };
+    assert.deepEqual(resumed(step({ runners: host(), queue: entries(), primary })), []);
+    const full = { ...LANES, caps: { ...LANES.caps, total: 4 } };
+    assert.deepEqual(resumed(step({ runners: host(), queue: entries(), config: full })), []);
+  });
+
+  test('the night rule still gives a standby host its slots only, and counts a run once', () => {
+    const runners = [
+      ...host().filter((r) => r.hostId === 'laptop'),
+      runner('studio', 'o/app-web', 1, { labels: ['ultra'] }),
+      runner('studio', 'o/app-web', 2, { labels: ['ci', 'ultra'] }),
+      runner('studio', 'o/app-api', 1, { labels: ['ci'], workingLocally: true }),
+    ];
+    const night = { mode: 'enforce', active: true, maxBusy: 1, until: '06:00' };
+    const r = step({ runners, queue: entries({}, [job('admin', ['ultra']), job('shots', ['ultra', 'ci'])]), night });
+    assert.deepEqual(r.decision.night.slotted, {});
+    assert.equal(r.decision.night.hosts[0].waiting, 1, 'two entries, one run');
+    const free = step({ runners, queue: entries(), night: { ...night, maxBusy: 2 } });
+    assert.equal(Object.keys(free.decision.night.slotted).length, 1);
+  });
+
+  test('a slot given to one entry does not reset the other one\'s wait', () => {
+    const queue = entries({ queuedSinceMs: 40 * MIN }, [job('checks', ['ci']), job('build', ['ci', 'big'])]);
+    const runners = [...host(), runner('laptop', 'o/app-web', 3, { labels: ['big', 'ci'], ...owned() })];
+    const first = step({ runners, queue });
+    assert.deepEqual(first.decision.release.starving.map((x) => [x.run, x.lanes]), [[5, ['heavy']]]);
+    const again = step({ now: NOW + MIN, runners, queue, state: { ...shedding(NOW + MIN), slotAt: first.state.slotAt } });
+    assert.deepEqual(again.decision.release.starving.map((x) => x.run), [5], 'the light entry had a slot, the heavy one still waits');
   });
 });

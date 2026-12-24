@@ -101,7 +101,7 @@ import { createDiskForecaster } from './lib/disk-forecast.js';
 import { checkPosture } from './lib/posture.js';
 import { timeline } from './lib/timeline.js';
 import { TickGuard, stage } from './lib/tick-guard.js';
-import { decideTiers, tiersConfigFromEnv, tiersLaneCaps, primaryRungs, DRAIN_OWNER } from './lib/tiers.js';
+import { decideTiers, queueEntries, tiersConfigFromEnv, tiersLaneCaps, primaryRungs, DRAIN_OWNER } from './lib/tiers.js';
 import { admissionSettings, admissionBlocker, parseEnvFile } from './lib/admit-gate.js';
 import { switchOffImpact, drainsToReassert, reassertArgs, markerStillHeld } from './lib/host-switch.js';
 import { handleArtifacts, ARTIFACTS_PREFIX } from './lib/artifacts.js';
@@ -2588,8 +2588,7 @@ async function fastTick(progress = null) {
     lastDisagreeing = disagreeing;
   }
 
-  const classifyRun = (run) => {
-    const runLabels = queuedJobLabels(run);
+  const classifyRun = (run, runLabels = queuedJobLabels(run)) => {
     return classifyQueueCause({
       run,
       // Fleet-wide runner list so remote runners count toward busy/idle state.
@@ -2819,7 +2818,7 @@ async function fastTick(progress = null) {
   await yieldToRequests();
   try {
     stage(progress, 'standby tiers');
-    snapshot.tiers = await runTiers(snapshot, runners, started);
+    snapshot.tiers = await runTiers(snapshot, runners, started, (run, labels) => classifyRun(run, labels).cause);
   } catch (err) {
     warn('tiers:', err.message);
   }
@@ -2875,7 +2874,7 @@ async function fastTick(progress = null) {
 // drain-runner.sh; a standby host's are queued as one tiers.drain/tiers.resume
 // command for its agent. Every drain is written --by=tiers, and only those are
 // ever resumed.
-async function runTiers(snap, localRunners, now) {
+async function runTiers(snap, localRunners, now, causeFor) {
   const primaryId = TIERS.primaryHost ?? LOCAL_HOST_ID;
   const primaryIsLocal = primaryId === LOCAL_HOST_ID;
   const findHost = (id) => hostState.get(id) ?? [...hostState.values()].find((h) => h.name === id) ?? null;
@@ -2939,13 +2938,14 @@ async function runTiers(snap, localRunners, now) {
     if (hook && (!gh || !hook.run || String(hook.run) === String(gh.runId))) return hook.lane === 'light' ? 'light' : 'heavy';
     return gh?.name ? laneOf(gh.repo, gh.name) : null;
   };
-  // A queued run's lanes: those of its queued self-hosted jobs.
-  const queueLanes = (q) => {
-    if (!laneCaps) return null;
-    const jobs = (runsById.get(q.id)?.jobs ?? []).filter((j) => j.status === 'queued' && j.name);
-    const selfHosted = jobs.filter((j) => (j.labels ?? []).some((l) => String(l).toLowerCase() === 'self-hosted'));
-    const lanes = [...new Set((selfHosted.length ? selfHosted : jobs).map((j) => laneOf(q.repo, j.name)))];
-    return lanes.length ? lanes : null;
+  // A queued run's entries: one per label set of its queued self-hosted jobs,
+  // each with its own lanes and cause.
+  const entriesOf = (q) => {
+    const run = runsById.get(q.id);
+    return queueEntries(q, run?.jobs, {
+      laneOf: laneCaps ? laneOf : null,
+      causeOf: run && causeFor ? (labels) => causeFor(run, labels) : null,
+    });
   };
 
   // The coordinator's own hook reads its own fleet.env; so does this.
@@ -2989,10 +2989,7 @@ async function runTiers(snap, localRunners, now) {
       ephemeral: Boolean(r.ephemeral),
       lane: runnerLane(r),
     })),
-    queue: (snap.queue ?? []).map((q) => ({
-      id: q.id, repo: q.repo, labels: q.labels ?? [], queuedSinceMs: q.queuedSinceMs ?? 0, cause: q.cause ?? null,
-      lanes: queueLanes(q),
-    })),
+    queue: (snap.queue ?? []).flatMap(entriesOf),
     // The hook's live holders and its per-repo history: what the lane counts
     // are checked against (lib/tiers.js "evidence and self-checks").
     hook: laneCaps ? { runners: Object.fromEntries(hookLanes) } : null,

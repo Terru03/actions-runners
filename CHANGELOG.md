@@ -47,6 +47,13 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **Standby tiers: a run whose queued jobs ask for different labels no longer
+  hides its light jobs.** The run stood in the controller's queue with its first
+  queued job's labels. When that job could only run on the standby host, the
+  run's other jobs got no slot on the primary, however empty its light lane:
+  53 of jerv's jobs waited over ten minutes that way in two weeks. A run now has
+  one queue entry per label set, each with its own lanes and cause.
+
 - **A job behind parked runners no longer waits for hours while newer jobs
   start.** A busy primary runner took its repo's next job seconds after the last
   one, between two steps of the tiers controller, so the heavy lane stayed over
