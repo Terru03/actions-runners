@@ -53,9 +53,9 @@ const IMPLICIT_LABELS = new Set(['self-hosted', 'macos', 'x64', 'arm64', 'linux'
 // Kit's default `runs_on` for its release workflows) only take release jobs.
 // They sit beside a repo's CI runner on purpose, like `ui-web`, and are their
 // own role for drift, sizing, the duplicate action and the queue cause. From
-// about 21:43Z on 12-01 forge-homelake-release [apple-release,xcode-27] was
-// grouped with forge-homelake [handoff,homelake] and raised a false
-// label-mismatch for addisdev/homelake.
+// about 21:43Z on 12-01 forge-northwind-release [apple-release,xcode-27] was
+// grouped with forge-northwind [handoff,northwind] and raised a false
+// label-mismatch for addisdev/northwind.
 export const SIGNING_ROLE_LABELS = new Set(['apple-release', 'release']);
 const ROLE_LABELS = new Set(['ci', 'ui-web', ...SIGNING_ROLE_LABELS]);
 export function roleLabel(extraLabels = []) {
@@ -126,18 +126,18 @@ export function buildRunners({ dirs, ghRunnersByRepo, launchd, processes, runner
   // A runner GitHub lists under a second repo name is one of ours: a renamed
   // repo answers under its old name too, so a runner whose .runner still names
   // the old repo is listed under both. On 2026-11-24 ultra's social runners
-  // (.runner: addisdev/social, repo now addisdev/taylab-social) were parked by
+  // (.runner: addisdev/social, repo now addisdev/social-hub) were parked by
   // the night cap with their .drain markers, while the copies listed under the
   // new name came through as "elsewhere" runners with no drain state and a
-  // launchd state guessed from GitHub's `offline`, so every taylab-social run
+  // launchd state guessed from GitHub's `offline`, so every social-hub run
   // read runner-down ("launchd state: dead") for the whole night window. The
   // copy carries this host's state for that runner (lib/fleet.js uses it).
   //
   // The id alone is not the runner: a repo-level runner's id is counted per
   // repository, so two repos hand out the same small numbers. On forge
-  // (2026-12-06) addisdev/worklake's `worklake-mac` (id 24, on a machine the
-  // fleet does not watch) matched forge-lizbeasley-site (id 24 in
-  // addisdev/lizbeasley-site) and took over its directory, launchd job and
+  // (2026-12-06) addisdev/litware's `litware-mac` (id 24, on a machine the
+  // fleet does not watch) matched forge-acme-site (id 24 in
+  // addisdev/acme-site) and took over its directory, launchd job and
   // pid. A renamed repo lists the same runner under the same name, so the
   // name has to match too.
   const localById = new Map(runners.filter((r) => r.ghId != null).map((r) => [r.ghId, r]));
@@ -186,11 +186,11 @@ export function buildRunners({ dirs, ghRunnersByRepo, launchd, processes, runner
 // ---- GitHub says offline, the host shows it working -------------------------
 //
 // GitHub's runner list is not the runner. On 2026-11-24 from ~02:30Z it listed
-// ultra-homelake-2..-5 as `offline busy=false` while homelake-2's _diag logged
-// "Successfully renew job" every minute and five homelake runs were building;
-// in the tick the night cap opened (03:00:36Z) every busy homelake runner read
+// ultra-northwind-2..-5 as `offline busy=false` while northwind-2's _diag logged
+// "Successfully renew job" every minute and five northwind runs were building;
+// in the tick the night cap opened (03:00:36Z) every busy northwind runner read
 // offline at once. Trusting the list alone, the queue classifier called every
-// queued homelake run runner-down ("Run health.sh --repair"), `cockpit wait`
+// queued northwind run runner-down ("Run health.sh --repair"), `cockpit wait`
 // gave up as pointless, and a repair would have restarted runners in the
 // middle of other sessions' jobs. The fleet's own runner_events show the same
 // runners flipping busy → offline idle → online busy every few minutes.
@@ -468,7 +468,7 @@ export function shapeRun(repo, run, groups = FLAT) {
 // A job no runner ever claimed has not been built, however long it waited.
 // GitHub still fills in started_at for it, as a copy of created_at, and stamps
 // completed_at when a newer run cancels it out of the queue. Read naively those
-// two make the whole queue wait look like build time: homelake's `stitch` showed
+// two make the whole queue wait look like build time: northwind's `stitch` showed
 // 131 build-hours in 14 days of which 129.8 were jobs cancelled in the queue.
 //
 // So a completed job with no runner is read as having left the queue when it

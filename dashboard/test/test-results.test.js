@@ -122,7 +122,7 @@ describe('ingestTestOutcomes', () => {
     assert.equal(count(db), 3);
   });
 
-  // forge 2026-12-13: one homelake web run spools 2,000-2,900 records, and one
+  // forge 2026-12-13: one northwind web run spools 2,000-2,900 records, and one
   // transaction for all of them held fleetd's event loop over a second.
   test('a big spool goes in chunks, letting the event loop run between them', async () => {
     const lines = Array.from({ length: 1000 }, (_, i) => line({ title: `t${i}` }));

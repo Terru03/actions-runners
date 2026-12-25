@@ -137,8 +137,8 @@ describe('load by busy runners', () => {
 describe('admitLaneOf: the hook\'s lane order (hooks/common.sh admit_classify_lane)', () => {
   // forge's fleet.env on 12-02, trimmed.
   const env = {
-    FLEET_ADMIT_HEAVY_PATTERNS: '*:test *:build *:e2e *:release* homelake:agent-shots',
-    FLEET_ADMIT_LIGHT_PATTERNS: 'kitproof:e2e greenfolio-web:test homelake:docs',
+    FLEET_ADMIT_HEAVY_PATTERNS: '*:test *:build *:e2e *:release* northwind:agent-shots',
+    FLEET_ADMIT_LIGHT_PATTERNS: 'tailspin:e2e adventure-web:test northwind:docs',
   };
   const p = admitLaneSettings(env);
   const lane = (repo, job, history = null) => admitLaneOf({ repo, job, ...p, history });
@@ -148,28 +148,28 @@ describe('admitLaneOf: the hook\'s lane order (hooks/common.sh admit_classify_la
   });
 
   test('an exact light pin beats a heavy wildcard; an exact heavy pin beats everything', () => {
-    assert.deepEqual(lane('addisdev/kitproof', 'e2e'), { lane: 'light', source: 'pattern' });
-    assert.deepEqual(lane('addisdev/greenfolio-web', 'test'), { lane: 'light', source: 'pattern' });
-    assert.deepEqual(lane('addisdev/homelake', 'agent-shots', () => 'light'), { lane: 'heavy', source: 'pattern' });
-    assert.deepEqual(lane('addisdev/homelake', 'test'), { lane: 'heavy', source: 'pattern' });
-    assert.deepEqual(lane('addisdev/jerv', 'release-ios'), { lane: 'heavy', source: 'pattern' });
+    assert.deepEqual(lane('addisdev/tailspin', 'e2e'), { lane: 'light', source: 'pattern' });
+    assert.deepEqual(lane('addisdev/adventure-web', 'test'), { lane: 'light', source: 'pattern' });
+    assert.deepEqual(lane('addisdev/northwind', 'agent-shots', () => 'light'), { lane: 'heavy', source: 'pattern' });
+    assert.deepEqual(lane('addisdev/northwind', 'test'), { lane: 'heavy', source: 'pattern' });
+    assert.deepEqual(lane('addisdev/contoso', 'release-ios'), { lane: 'heavy', source: 'pattern' });
   });
 
   test('a display name is matched by the id in it: reusable workflow and matrix', () => {
     assert.equal(admitJobId('ci / test'), 'test');
     assert.equal(admitJobId('build (ios, 17)'), 'build');
-    assert.equal(lane('addisdev/homelake', 'ci / docs').lane, 'light');
-    assert.equal(lane('addisdev/aliquant', 'test (web)').lane, 'heavy');
+    assert.equal(lane('addisdev/northwind', 'ci / docs').lane, 'light');
+    assert.equal(lane('addisdev/fabrikam', 'test (web)').lane, 'heavy');
   });
 
   test('no pattern: the history decides, and unknown or no answer is heavy', () => {
     let asked = null;
-    assert.deepEqual(lane('addisdev/agents', 'lint (node 22)', (r, j) => { asked = [r, j]; return 'light'; }),
+    assert.deepEqual(lane('addisdev/bots', 'lint (node 22)', (r, j) => { asked = [r, j]; return 'light'; }),
       { lane: 'light', source: 'history' });
-    assert.deepEqual(asked, ['addisdev/agents', 'lint'], 'asked without the matrix suffix');
-    assert.deepEqual(lane('addisdev/agents', 'lint', () => 'unknown'), { lane: 'heavy', source: 'unknown' });
-    assert.deepEqual(lane('addisdev/agents', 'lint', () => { throw new Error('400'); }), { lane: 'heavy', source: 'fallback' });
-    assert.deepEqual(lane('addisdev/agents', 'lint'), { lane: 'heavy', source: 'fallback' });
+    assert.deepEqual(asked, ['addisdev/bots', 'lint'], 'asked without the matrix suffix');
+    assert.deepEqual(lane('addisdev/bots', 'lint', () => 'unknown'), { lane: 'heavy', source: 'unknown' });
+    assert.deepEqual(lane('addisdev/bots', 'lint', () => { throw new Error('400'); }), { lane: 'heavy', source: 'fallback' });
+    assert.deepEqual(lane('addisdev/bots', 'lint'), { lane: 'heavy', source: 'fallback' });
   });
 
   test('shell globs: ? and brackets, and the full owner/repo form', () => {

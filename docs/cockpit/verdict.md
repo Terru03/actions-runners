@@ -71,7 +71,7 @@ on it exits `2` at once. The full list of causes is in
 GitHub does not cancel a PR's runs when the PR closes, and `concurrency:` only
 supersedes a run when a later run of the same workflow starts. A later push
 that misses the workflow's `paths:` filter starts nothing, so the old run waits
-for a slot that nobody needs. On 2026-11-23 `homelake` had six queued `Public
+for a slot that nobody needs. On 2026-11-23 `northwind` had six queued `Public
 mirror (dry run)` runs for PRs that had merged hours earlier.
 
 Sessions never cancel other sessions' runs, so the daemon does it, with the
@@ -93,7 +93,7 @@ hold:
 
 A plain cancel is not always enough. GitHub accepts it, but a run waiting for
 a self-hosted runner can still be `queued` long afterwards: on 2026-11-23 seven
-homelake runs were all still queued 20 seconds after `gh run cancel`, and
+northwind runs were all still queued 20 seconds after `gh run cancel`, and
 `force-cancel` cleared them in 15 seconds. So 20 seconds after its cancels the
 sweep looks at each run once more, and force-cancels any that is **still
 `queued`**. A run that has started by then is never forced, because
@@ -107,7 +107,7 @@ up at most 20 branches per pass, oldest runs first.
 |---|---|---|
 | `sweepClosedPr` | off | Run the sweep at all |
 | `sweepClosedPrDryRun` | on | List what it would cancel, cancel nothing. Always on for a read-only daemon |
-| `sweepClosedPrRepos` | empty | Repos it may touch, by name (`homelake`) or `owner/name`. Empty touches nothing |
+| `sweepClosedPrRepos` | empty | Repos it may touch, by name (`northwind`) or `owner/name`. Empty touches nothing |
 
 Change them on the dashboard's Settings panel (**Closed-PR sweep**) or with
 `PUT /api/settings`; they apply on the next pass, without a restart.

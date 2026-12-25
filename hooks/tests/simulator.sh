@@ -147,8 +147,8 @@ ok "no shutdown for web job" "$(wc -l < "$SIM_LOG" | tr -d ' ')" "0"
 ok "no lease created for web job" "$([ -d "$ROOT/.simulator-cleanup" ] && echo yes || echo no)" "no"
 
 echo "== an unselected job's device in use survives a selected job's end =="
-# ultra, 2026-11-12: greenfolio-ios (selected) ended while homelake's
-# agent-shots (ultra-homelake-2, not selected) was mid-test on its own device.
+# ultra, 2026-11-12: adventure-ios (selected) ended while northwind's
+# agent-shots (ultra-northwind-2, not selected) was mid-test on its own device.
 setup
 echo "$MANUAL" > "$SIM_STATE"
 worker

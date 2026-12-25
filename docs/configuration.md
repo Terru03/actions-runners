@@ -76,8 +76,12 @@ Used by `cleanup.sh` and `cleanupctl.sh`. See
 
 | Variable | Default | What it does |
 |---|---|---|
-| `FLEET_CLEANUP_GH_TIMEOUT_S` | `30` | How long `cleanup.sh` waits for each repository's busy runners from GitHub (eight are asked at a time). One that does not answer counts as failed: the admission slots decide. |
+| `FLEET_CLEANUP_STATE_URL` | `http://127.0.0.1:$FLEET_PORT/api/state` | Where a pass reads which runners are busy, at no GitHub cost. GitHub is asked only for a repository the dashboard cannot answer for. Empty means always ask GitHub. |
+| `FLEET_CLEANUP_STATE_MAX_AGE_S` | `180` | A dashboard whose last tick is older than this is not trusted, and the pass asks GitHub. |
+| `FLEET_CLEANUP_GH_TIMEOUT_S` | `30` | How long `cleanup.sh` waits for each repository's busy runners when it asks GitHub (eight are asked at a time). One that does not answer counts as failed: the admission slots decide. |
 | `FLEET_CLEANUP_PRESSURE_GB` | `FLEET_ADMIT_MIN_FREE_DISK_GB` + 20 | Below this much usable disk, `--auto` acts on every tick and takes the pressure steps too. |
+| `FLEET_CLEANUP_GIT_MAX_GB` | `2` | Remove an idle runner's checkout, so the next job clones it fresh, when its `.git` is over this many GB and in more than `FLEET_CLEANUP_GIT_MAX_PACKS` packs. `0` turns it off. |
+| `FLEET_CLEANUP_GIT_MAX_PACKS` | `300` | The other half of that rule. Both limits must be passed, so a repository that is simply big is left alone. |
 | `FLEET_CLEANUP_RUNNER_CACHE_DAYS` | `7` | Remove a runner's warm build caches (everything beside the checkout in `_work/<repo>/` that is not a git checkout: `DerivedData-*`, `spm-*`, `venvs`, `venv-kit-*`, `duckdb-native-work`, …) unused this long; under pressure, all of them. `cleanup.sh` does it to idle runners, the job-completed hook to the job's own workspace ([`hooks/work-trim.sh`](reference/scripts.md#hookswork-trimsh)). |
 | `FLEET_CLEANUP_LOCK_BUDGET_S` | `40` | How long `cleanup.sh` may hold the admission mutex while it trims one idle runner's `_work` (at most 50: the hooks take a mutex older than 60 s for wreckage). Past it the trim stops and the rest waits for the next pass. |
 | `FLEET_WORK_TRIM` | `1` | `0` stops the job-completed hook from trimming the job's workspace; `cleanup.sh` still trims idle runners. |
@@ -89,7 +93,9 @@ Used by `cleanup.sh` and `cleanupctl.sh`. See
 | `FLEET_CLEANUP_WARDEN` | `warden` | Load Warden's CLI. A device `warden status --json` names is kept; a warden that does not answer stops the simulator pass. Empty skips the check. |
 | `FLEET_CLEANUP_LAB_DEVICES_URL` | `http://127.0.0.1:8789/api/devices` | The Fleet Runner device registry. A device it lists is kept; a registry that does not answer stops the simulator pass. Set it empty on a host without Fleet Runner. |
 | `FLEET_CLEANUP_DIAG_DAYS` | `5` | Delete runner `_diag` logs older than this. |
-| `FLEET_CLEANUP_TMPDIR` | the user's temp folder | Where Robolectric's unpacked native runtimes (`robolectric-*`) are removed once a day old. |
+| `FLEET_CLEANUP_TMPDIR` | the user's temp folder | Where Robolectric's unpacked native runtimes (`robolectric-*`) are removed once a day old, and the empty test folders named below. |
+| `FLEET_CLEANUP_TMP_NAMES` | (none: off) | Space-separated shell patterns of the folders this host's test suites leave in the temp folder. Only a folder with no file in it goes (macOS has deleted the files by then). `name/child` matches only a folder that holds `child`, and `name/` only one that holds nothing at all: for names any tool could have made, such as `tmp????????`. Try a list with `scripts/temp-leftovers.py --names "..."` first; it removes nothing without `--apply`. |
+| `FLEET_CLEANUP_TMP_DAYS` | `4` | ...and only once the folder and every folder inside it is unchanged for this many days, with no process holding it open or naming it. |
 | `FLEET_CLEANUP_SIM_PRESSURE_GB` | `1` | ...and past this under pressure. |
 | `FLEET_CLEANUP_FULL_EVERY_S` | `86400` | `--auto` runs a full pass at least this often. |
 | `FLEET_CLEANUP_AVD_KEEP_DAYS` | `14` | Keep a runner's quick-boot snapshot AVD (`ci-<runner>-a<api>-<target>-<profile>`, the kit's `emulator_snapshot`) until it has gone this long without a boot. |
@@ -155,7 +161,7 @@ that `fleetctl.sh install` writes. To change after install:
 | `FLEET_HOLD_DRAINS` | `1` | Stop a drained runner that launchd started again (login, reboot) within a tick, keeping its drain owner. `0` leaves it running. Also read by the agent. | Yes |
 | `FLEET_FAST_MS` | `15000` | Fast-loop interval while busy, ms. Each busy poll spends about two counted calls per repo from the login's shared 5,000 an hour; ultra runs `45000`. Carried into the plist from `fleet.env` by `fleetctl.sh install`. | No |
 | `FLEET_IDLE_MS` | `45000` | Fast-loop interval at rest, ms. Carried into the plist from `fleet.env` by `fleetctl.sh install`. | No |
-| `FLEET_GITHUB_SHARE` | `0.5` | The share of the login's hourly GitHub allowance (5,000 calls) the daemon keeps to. Every session, agent and hook on the login spends the same allowance; past this share of it in GitHub's current window the fast loop slows to 30, 60 or 120 s. The dashboard shows the window as `collector.apiWindow`. `0` or `1` turns it off. Carried into the plist from `fleet.env` by `fleetctl.sh install`. | No |
+| `FLEET_GITHUB_SHARE` | `0.5` | The share of the login's hourly GitHub allowance (5,000 calls) the daemon keeps to. Every session, agent and hook on the login spends the same allowance; past this share of it in GitHub's current window the fast loop slows to 30, 60 or 120 s. GitHub keeps more than one allowance per login (Actions calls in one, pulls and labels in another), each with its own reset, and each is paced on its own: `collector.apiWindows` lists them with what this daemon (`spent`) and the rest of the login (`others`) used, `collector.apiWindow` is the tightest, and the log gets a line when one closes. `0` or `1` turns it off. Carried into the plist from `fleet.env` by `fleetctl.sh install`. | No |
 | `FLEET_SLOW_MS` | `900000` (15 min) | Slow-loop interval, ms. | No |
 | `FLEET_ALERTS` | `1` | Set to `0` to disable the alerts system. | No |
 | `FLEET_ALERT_CONFIG` | `dashboard/alerts.config.json` | Alert configuration file. | No |
@@ -293,7 +299,7 @@ runners already on the host: if a runner there carries `ci` and runs jobs with
 it, the host can serve `ci`. Do not add a label for something not installed — a
 host advertising `xcode-27` without it does not fail at placement, it fails
 halfway through somebody's build. An `xcode-*` label here must name the
-**selected** Xcode: `scripts/join-host.sh` fails preflight otherwise,
+**selected** Xcode (or, with a minor version, an installed one): `scripts/join-host.sh` fails preflight otherwise,
 `register.sh` refuses the runner autoscale would place with it, and fleetd's
 daily check reports it under `config-drift`
 ([the rule](reference/scripts.md#scriptsxcode-labelsh)).
@@ -413,6 +419,7 @@ tiers work and why the timers are what they are:
 | `FLEET_TIERS_PRIMARY_STALE_S` | `180` | The primary counts as down when its heartbeat is older than this (a remote primary only). |
 | `FLEET_TIERS_SELF_DRAIN` | `1` | `0` turns off primary self-drain (and resumes runners it drained). |
 | `FLEET_TIERS_PARK` | `1` | Self-drain a primary runner with no standby twin too ("park" it), so its jobs wait in GitHub's queue instead of in the admission hook, where the wait counts against `timeout-minutes`; parked runners come back one per free lane slot, oldest queued run first. `0` keeps a twinless runner online at cap. See [tiers](design/tiers.md#parking-no-twin). |
+| `FLEET_TIERS_STARVE_AFTER_S` | `1800` | A queued run that only parked primary runners fit reserves its lane after waiting this long: the lane's busy runners stop after their current job, so the next free slot goes to the oldest run. `0` turns it off. Needs `FLEET_TIERS_PARK`. See [tiers](design/tiers.md#a-run-that-waits-too-long-reserves-its-lane). |
 | `FLEET_TIERS_SELF_DRAIN_AFTER_S` | `60` | A primary lane starts self-draining once it has been at its cap this long. |
 | `FLEET_TIERS_SELF_RESUME_AFTER_S` | `300` | Self-drained primary runners come back once their lane has had room this long... |
 | `FLEET_TIERS_SELF_MIN_HOLD_S` | `600` | ...and not before the lane has been self-draining this long. Resumes that keep a repo served (no twin, primary-only, self-drain off) never wait. |
@@ -497,6 +504,19 @@ interactive Xcode sessions on hosts that are also developer workstations.
 |---|---|---|
 | `FLEET_SIMULATOR_CLEANUP` | `0` | Set to `1` to enable job-scoped simulator shutdown. |
 | `FLEET_SIMULATOR_RUNNERS` | empty | Space- or comma-separated runner-name shell patterns whose jobs use Apple simulators. After the final overlapping selected job ends, devices created since the first job began are shut down; devices already booted beforehand are preserved. A guardian also cleans up if the worker exits without its completed hook. |
+
+## Leftover process variables
+
+Used by both job hooks and `cleanup.sh` through
+[`hooks/proc-reap.sh`](reference/scripts.md#hooksproc-reapsh), which stops what
+a finished job left running in its runner's `_work`.
+
+| Variable | Default | What it does |
+|---|---|---|
+| `FLEET_PROC_REAP` | `1` | Set to `0` to turn it off. |
+| `FLEET_PROC_REAP_TERM_WAIT_S` | `5` | Seconds between SIGTERM and SIGKILL. |
+| `FLEET_PROC_REAP_LSOF_WAIT_S` | `10` | Longest wait for `lsof`; past it nothing is stopped and the job goes on. |
+| `FLEET_PROC_REAP_LOG` | `dashboard/logs/proc-reap.ndjson` | One `reaped` line per stopped tree: runner, repo, run, pids, start time, memory, how many needed SIGKILL. |
 
 ## Shared memory variables
 

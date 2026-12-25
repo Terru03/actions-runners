@@ -18,7 +18,17 @@
 #     whose runtime is already gone, which nothing can be using.
 #   - never touch a checkout's tracked files or .git in _work, and never a
 #     warm build cache a job used this week: wiping them makes every job
-#     re-clone and recompile from cold. A checkout's ignored output goes (the
+#     re-clone and recompile from cold. One exception, for the .git alone: an
+#     idle runner's checkout whose .git is over FLEET_CLEANUP_GIT_MAX_GB (2)
+#     AND in more than FLEET_CLEANUP_GIT_MAX_PACKS (300) packs goes whole, and
+#     the next actions/checkout clones it again. There the clone is the cheap
+#     side: every fetch into a partial clone (blob:none) adds packs and
+#     gc.auto=0 means nothing ever joins them, so on ultra (2026-12-21) one
+#     northwind runner held 963 packs, 10.7 GB, for 0.33 GB of objects, five
+#     held 24 GB, and the disk was under the admission floor. Both limits must
+#     be passed: a repo that is simply big arrives in a few packs and stays.
+#     Never repack or gc one instead (see "Checkouts whose .git" below).
+#     A checkout's ignored output goes (the
 #     next actions/checkout deletes it anyway); warm caches (everything beside
 #     the checkout in _work/<repo>/: DerivedData-*, spm-*, venvs, …) go after
 #     FLEET_CLEANUP_RUNNER_CACHE_DAYS without use, or all of an idle runner's
@@ -63,6 +73,13 @@ DERIVED_AGE_DAYS=7
 # without a build reading them means the next one rebuilds anyway.
 RUNNER_CACHE_DAYS="${FLEET_CLEANUP_RUNNER_CACHE_DAYS:-7}"
 case "$RUNNER_CACHE_DAYS" in '' | *[!0-9]*) RUNNER_CACHE_DAYS=7 ;; esac
+# A checkout whose .git is over this many GB in more than this many packs is
+# removed for a fresh clone (see the header). FLEET_CLEANUP_GIT_MAX_GB=0 turns
+# that off.
+GIT_MAX_GB="${FLEET_CLEANUP_GIT_MAX_GB:-2}"
+case "$GIT_MAX_GB" in '' | *[!0-9]*) GIT_MAX_GB=2 ;; esac
+GIT_MAX_PACKS="${FLEET_CLEANUP_GIT_MAX_PACKS:-300}"
+case "$GIT_MAX_PACKS" in '' | *[!0-9]*) GIT_MAX_PACKS=300 ;; esac
 # Runner _diag logs (Runner_*.log, Worker_*.log). Five days keeps a week's
 # incidents readable; at 14 they were 13.6 GB across ultra's runners
 # (2026-11-05).
@@ -91,6 +108,12 @@ SIM_LAB_URL="${FLEET_CLEANUP_LAB_DEVICES_URL-http://127.0.0.1:8789/api/devices}"
 # 2026-11-05. One a day old belongs to no running test.
 TMP_DIR="${FLEET_CLEANUP_TMPDIR:-$(getconf DARWIN_USER_TEMP_DIR 2>/dev/null)}"
 [ -d "$TMP_DIR" ] || TMP_DIR="${TMPDIR:-/tmp}"
+# Empty folders test suites left in the temp folder, by name (macOS deletes the
+# files in them, never the folders; scripts/temp-leftovers.py has the rules). Empty, the default, removes nothing: which names are a test's is
+# this host's to say.
+TMP_NAMES="${FLEET_CLEANUP_TMP_NAMES:-}"
+TMP_DAYS="${FLEET_CLEANUP_TMP_DAYS:-4}"
+case "$TMP_DAYS" in '' | *[!0-9]*) TMP_DAYS=4 ;; esac
 # Crash reports from Apple's own simulator daemons. iOS 27.0's trap by the
 # hundred in headless CI devices (ultra, 2026-10-30: 1,332 reports, ~150 a
 # day) and bury anything that matters.
@@ -229,7 +252,7 @@ avd_snapshot_kb() {
 # Orphaned CI emulators, on every tick (it costs one ps when there are none).
 # android-emulator-runner starts the emulator detached, so it belongs to launchd
 # even while its job runs, and a job cancelled or timed out mid-step leaves it
-# running: on ultra (2026-10-23) two greenfolio emulators ran 9 h that way,
+# running: on ultra (2026-10-23) two adventure emulators ran 9 h that way,
 # each holding 4 GB of RAM and its runner's AVD. One goes when its parent is
 # launchd, it is older than FLEET_CLEANUP_EMU_ORPHAN_MIN_S, and its runner is
 # running no job (no Runner.Worker under the runner's directory) or no longer
@@ -272,9 +295,25 @@ reap_orphan_emulators() {
 reap_orphan_emulators
 
 # ---------------------------------------------------------------------------
+# Processes a finished job left in an idle runner's _work, on every tick. Both
+# job hooks stop them too; this is for a runner whose completed hook was killed
+# and that gets no next job for days (a parked standby). What counts as a
+# leftover is in hooks/proc-reap.sh.
+# ---------------------------------------------------------------------------
+if [ -f "$HERE/hooks/proc-reap.sh" ]; then
+  if [ "$APPLY" = 1 ]; then _pr_mode=""; else _pr_mode="--dry-run"; fi
+  # shellcheck disable=SC2086  # empty is no argument
+  _pr_out="$(FLEET_ROOT="$ROOT" bash "$HERE/hooks/proc-reap.sh" sweep $_pr_mode 2>&1)"
+  if [ -n "$_pr_out" ]; then
+    say "==> processes finished jobs left running"
+    say "$(printf '%s\n' "$_pr_out" | sed 's/^/    /')"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
 # Stray simulators, on every tick (one ps when none is old enough). A session
 # or a tool that boots a simulator and walks away leaves it running for hours:
-# on ultra (2026-10-30) a plain "iPhone 17" ran Jerv for 5 h with nothing
+# on ultra (2026-10-30) a plain "iPhone 17" ran Contoso for 5 h with nothing
 # attached, holding RAM and crashing Apple's daemons all along. One is shut
 # down (never erased or deleted) when its launchd_sim is older than
 # FLEET_CLEANUP_SIM_STRAY_S, no host process outside the device names its id
@@ -382,9 +421,14 @@ say "==> $(date '+%F %T')  free ${FREE_NOW} GB (${PLAIN_NOW} GB without purgeabl
 # other host's busy runners came back too, and each host's host-wide steps
 # waited on the other's jobs and almost never ran.
 LOCAL=" "
+# One line per runner whose repository can be read: repository, name, directory.
+LOCAL_ROWS=""
 for d in "$ROOT"/*/; do
   [ -f "$d/.runner" ] || continue
-  LOCAL="$LOCAL$(runner_name "$d") "
+  name="$(runner_name "$d")"
+  LOCAL="$LOCAL$name "
+  repo=$(python3 -c "import json;print(json.load(open('$d/.runner',encoding='utf-8-sig'))['gitHubUrl'].split('github.com/')[-1])" 2>/dev/null) || continue
+  LOCAL_ROWS="$LOCAL_ROWS$repo"$'\t'"$name"$'\t'"${d%/}"$'\n'
 done
 rm -f /tmp/.cleanup-gh-failed
 # One repository's busy runners. Asked eight at a time, each for at most GH_S
@@ -407,11 +451,86 @@ repo_busy() {
   return 0
 }
 export -f repo_busy
-for d in "$ROOT"/*/; do
-  [ -f "$d/.runner" ] || continue
-  repo=$(python3 -c "import json;print(json.load(open('$d/.runner',encoding='utf-8-sig'))['gitHubUrl'].split('github.com/')[-1])" 2>/dev/null) || continue
-  echo "$repo"
-done | sort -u | GH_S="$GH_S" xargs -P 8 -I{} bash -c 'repo_busy "$1"' _ {} > /tmp/.cleanup-busy 2>/dev/null
+# The dashboard already holds this answer: it lists every repository's runners on
+# each tick, free while nothing changed, where `gh api` sends no ETag and always
+# costs a call. One call per repository per pass was about 290 an hour from two
+# hosts (2026-12-25), out of the 5,000 the whole login shares. So ask it first,
+# once, and ask GitHub only for the repositories it cannot answer for.
+#
+# On an agent host 127.0.0.1:$FLEET_PORT is the coordinator's (a tunnel), whose
+# `.runners` are its own host's only; `.fleetRunners` has every host's.
+#
+# It answers for a repository only when every runner this host has there is
+# listed with a GitHub state fetched on that tick: a failed fetch leaves
+# ghUnknown, or no entry at all. Its last tick can be a couple of minutes old, so
+# for those runners a Runner.Worker running here counts as busy too: that is a
+# job GitHub gave the runner since. If ps fails, the dashboard is not used.
+#
+# Prints "busy NAME" and "ask REPO" lines, then "ok AGE" when the answer may be
+# used; "why TEXT" instead when it may not.
+STATE_URL="${FLEET_CLEANUP_STATE_URL-http://127.0.0.1:${FLEET_PORT:-7878}/api/state}"
+STATE_MAX_AGE_S="${FLEET_CLEANUP_STATE_MAX_AGE_S:-180}"
+case "$STATE_MAX_AGE_S" in '' | *[!0-9]*) STATE_MAX_AGE_S=180 ;; esac
+dashboard_busy() {
+  local procs state
+  [ -n "$STATE_URL" ] || { printf 'why\tFLEET_CLEANUP_STATE_URL is empty\n'; return 0; }
+  state="$(curl -fsS --max-time 10 "$STATE_URL" 2>/dev/null)" && [ -n "$state" ] \
+    || { printf 'why\tthe dashboard did not answer\n'; return 0; }
+  # After the dashboard's answer, not before: a job that starts in between is
+  # then in one of the two.
+  procs="$("${FLEET_PS:-/bin/ps}" -axo command= 2>/dev/null)" \
+    || { printf 'why\tps failed\n'; return 0; }
+  printf '%s' "$state" \
+    | ROWS="$LOCAL_ROWS" MAX_AGE_S="$STATE_MAX_AGE_S" \
+      WORKERS="$(printf '%s\n' "$procs" | grep -F Runner.Worker)" python3 -c '
+import json, os, sys, time
+try:
+    state = json.load(sys.stdin)
+    age = time.time() - state["collector"]["lastFast"] / 1000
+    listed = [r for k in ("runners", "fleetRunners") for r in state.get(k) or []]
+    known = {(r["repo"], r["name"]) for r in listed
+             if r.get("registered") is True and not r.get("ghUnknown")
+             and isinstance(r.get("ghBusy"), bool)}
+    busy = {(r["repo"], r["name"]) for r in listed if r.get("ghBusy")}
+except Exception:
+    print("why\tthe dashboard answer could not be read")
+    sys.exit()
+# A tick from the future is a wrong clock, so its age says nothing.
+if state.get("starting") or not -30 <= age <= int(os.environ["MAX_AGE_S"]):
+    print("why\tthe dashboard is stale (last tick %d s ago)" % age)
+    sys.exit()
+rows = [line.split("\t") for line in os.environ["ROWS"].splitlines()]
+workers = os.environ["WORKERS"].splitlines()
+repos = {repo for repo, _, _ in rows}
+ask = {repo for repo, name, _ in rows if (repo, name) not in known}
+names = {name for repo, name in busy if repo in repos}
+names |= {name for repo, name, d in rows
+          if repo not in ask and any(w.startswith(d + "/bin") for w in workers)}
+for name in sorted(names):
+    print("busy\t" + name)
+for repo in sorted(ask):
+    print("ask\t" + repo)
+print("ok\t%d" % age)
+' 2>/dev/null
+}
+REPOS="$(printf '%s' "$LOCAL_ROWS" | cut -f1 | sort -u)"
+REPOS_N="$(printf '%s' "$REPOS" | grep -c .)"
+ASK="$REPOS"
+: > /tmp/.cleanup-busy
+DASH="$(dashboard_busy)"
+DASH_AGE="$(printf '%s\n' "$DASH" | sed -n $'s/^ok\t//p')"
+if [ -n "$DASH_AGE" ]; then
+  ASK="$(printf '%s\n' "$DASH" | sed -n $'s/^ask\t//p')"
+  printf '%s\n' "$DASH" | sed -n $'s/^busy\t//p' | grep -E '^[A-Za-z0-9._-]+$' > /tmp/.cleanup-busy
+fi
+ASK_N="$(printf '%s' "$ASK" | grep -c .)"
+if [ -n "$DASH_AGE" ]; then
+  say "(busy runners: the dashboard answered for $((REPOS_N - ASK_N)) of ${REPOS_N} repositories, ${DASH_AGE} s old; GitHub asked ${ASK_N} times)"
+else
+  why="$(printf '%s\n' "$DASH" | sed -n $'s/^why\t//p')"
+  say "(busy runners: ${why:-the dashboard answer could not be read}; GitHub asked ${ASK_N} times)"
+fi
+printf '%s\n' "$ASK" | grep . | GH_S="$GH_S" xargs -P 8 -I{} bash -c 'repo_busy "$1"' _ {} >> /tmp/.cleanup-busy 2>/dev/null
 # A runner held by the admission hook is "busy" to GitHub but is running
 # nothing: its job is parked before its first step, waiting for a slot or for
 # disk. Counting those as busy deadlocked the fleet on 2026-09-30 — the disk
@@ -483,7 +602,7 @@ host_idle() {
 
 # ---------------------------------------------------------------------------
 # Busy right now, not when the pass began. The list above is read once and a
-# pass takes minutes. On 2026-11-23 the admission hook held ultra-aliquant-4's
+# pass takes minutes. On 2026-11-23 the admission hook held ultra-fabrikam-4's
 # job when the 19:51 pass began, so it counted as idle (as it should for the
 # host-wide steps, see above). The hold lifted at 00:51:37Z, the job ran
 # `npm ci`, and the work-tree trim moved web/app/node_modules (295 MB) out from
@@ -598,14 +717,14 @@ done
 # Runners' own Android emulators (AVDs). First, because below the admission
 # floor their snapshots are what goes before anything else.
 #
-# Plain "ci-<runner>" (Jerv's screenshots: "shots-<runner>"): android-emulator-
+# Plain "ci-<runner>" (Contoso's screenshots: "shots-<runner>"): android-emulator-
 # runner creates it again at the start of every job (force-avd-creation), so
 # between jobs it is 1-1.5 GB the next job overwrites anyway; on ultra
 # (2026-10-22) 17 of them held 20 GB. One goes once its runner is idle and it is
 # 30 minutes untouched.
 #
 # Snapshot "ci-<runner>-a<api>-<target>-<profile>" (the kit's android-ci with
-# emulator_snapshot, taylab-launch-kit v1.38.0): the AVD and its quick-boot
+# emulator_snapshot, launch-kit v1.38.0): the AVD and its quick-boot
 # snapshot (~6 GB; the guest's 4 GB of RAM is most of it) are what the runner's
 # next job boots from in seconds instead of cold. Deleting one makes that job
 # boot three times (initialise, save, test) instead of once, so it is KEPT
@@ -835,6 +954,19 @@ done < <(find "$TMP_DIR" -mindepth 1 -maxdepth 1 -name 'robolectric-*' -mmin +14
 say "    ${n} directories"
 
 # ---------------------------------------------------------------------------
+# What test suites left in the temp folder. Not host_idle: an item a running job
+# made is days too young, and one held open is kept.
+# ---------------------------------------------------------------------------
+say "==> empty test folders in the temp folder, untouched for ${TMP_DAYS} days"
+if [ -z "$TMP_NAMES" ]; then
+  say "    (off: FLEET_CLEANUP_TMP_NAMES is not set)"
+elif [ -f "$HERE/scripts/temp-leftovers.py" ]; then
+  set -- --dir "$TMP_DIR" --names "$TMP_NAMES" --days "$TMP_DAYS"
+  [ "$APPLY" = "1" ] && set -- "$@" --apply
+  python3 "$HERE/scripts/temp-leftovers.py" "$@"
+fi
+
+# ---------------------------------------------------------------------------
 # Superseded runner versions. The runner self-updates into bin.<version> and
 # externals.<version> beside the old pair and only repoints the bin/externals
 # links, so every runner keeps a dead copy of the version before. At 59 runners
@@ -879,7 +1011,7 @@ say "    ${n} directories"
 # not building; a ci- device whose runner no longer exists is deleted. Other
 # devices (the person's, or a shared "iPhone 17") are never touched.
 # A repo that picks its own device can name it "ci-<runner> <app> <platform>
-# <version>" (Jerv's ci/sim.py: "ci-ultra-jerv-2 jerv iOS 27.0"). Matching only
+# <version>" (Contoso's ci/sim.py: "ci-ultra-contoso-2 contoso iOS 27.0"). Matching only
 # the kit's shape missed those: on ultra (2026-10-22) nine of them held 19 GB
 # and none had ever been erased.
 # The kit's Duo lane (duo.yml) keeps one "duo-<runner>" per runner too, and
@@ -959,8 +1091,8 @@ for devs in devices.values():
         name = d.get("name", "")
         # Only devices CI creates, by the names it gives them: the kit and the
         # repos make one per runner, "ci-<runner> [<app>] <platform> <version>"
-        # (the kit ios-ci.yml; Jerv ci/sim.py: "ci-ultra-jerv-2 jerv iOS
-        # 27.0"), and homelake ios-ci.yml "agent-shots-<runner>" (4-6 GB each
+        # (the kit ios-ci.yml; Contoso ci/sim.py: "ci-ultra-contoso-2 contoso iOS
+        # 27.0"), and northwind ios-ci.yml "agent-shots-<runner>" (4-6 GB each
         # on ultra, 2026-11-05). Anything else is somebody else'"'"'s: the
         # default set ("iPhone 17", "Apple TV"), the Fleet Runner lab
         # ("fleet-explore-ios"), a session'"'"'s own ("hl-lanes-ios").
@@ -1106,6 +1238,81 @@ done
 say "    ${n} directories"
 
 # ---------------------------------------------------------------------------
+# Checkouts whose .git has outgrown its repository (the numbers are in the
+# header). The one folder _work/<repo>/<repo> goes; the warm caches beside it
+# (DerivedData-*, spm-*, venvs) stay, so the next job pays for a clone and not
+# for a cold build.
+#
+# Do not "fix" this with `git repack -a -d` or `git gc`. These are shallow
+# partial clones, and on 2026-12-21 a repack dropped commits from them: two of
+# five could no longer fetch full history ("error: Could not read <sha>", and
+# "BUG: builtin/pack-objects.c: should_include_obj"), while `git fsck` still
+# reported nothing wrong.
+#
+# Counting packs is one directory listing, so the size (du) is asked only of a
+# checkout that has too many, and before admission's mutex is taken.
+# ---------------------------------------------------------------------------
+# git_outgrown CHECKOUT: 0 when both limits are passed, and GIT_WHY says by
+# how much. Only a checkout with its own .git directory, never a link.
+GIT_WHY=""
+git_outgrown() {
+  local git="$1/.git" packs kb
+  GIT_WHY=""
+  [ "$GIT_MAX_GB" -gt 0 ] || return 1
+  [ -d "$git" ] && [ ! -L "$git" ] && [ ! -L "$1" ] || return 1
+  packs="$(find "$git/objects/pack" -maxdepth 1 -name '*.pack' 2>/dev/null | wc -l | tr -d ' ')"
+  [ "${packs:-0}" -gt "$GIT_MAX_PACKS" ] || return 1
+  kb="$(du_kb "$git")"
+  [ "$kb" -gt $((10#$GIT_MAX_GB * 1048576)) ] || return 1
+  GIT_WHY=".git is $((kb / 1024)) MB in ${packs} packs; the next job clones it fresh"
+  return 0
+}
+# What this step took, or in a dry run would: the next step leaves these out.
+OUTGROWN="
+"
+if [ "$GIT_MAX_GB" -gt 0 ]; then
+  say "==> checkouts whose .git outgrew the repo (over ${GIT_MAX_GB} GB in more than ${GIT_MAX_PACKS} packs)"
+  if command -v wt_trash >/dev/null 2>&1; then
+    WT_N=0
+    WT_KB=0
+    WT_LINES=""
+    WT_DEFER_DU=1
+    for d in "$ROOT"/*/; do
+      d="${d%/}"
+      [ -f "$d/.runner" ] && [ -d "$d/_work" ] || continue
+      name="$(runner_name "$d")"
+      building "$name" && continue
+      for ws in "$d"/_work/*/; do
+        ws="${ws%/}"
+        case "${ws##*/}" in _*) continue ;; esac
+        co="$ws/${ws##*/}"
+        git_outgrown "$co" || continue
+        if ! idle_now "$d" "$name"; then
+          wt_say "skipped ${co#"$ROOT"/}: $NOW_WHY"
+          continue
+        fi
+        WT_GUARD=work_lock_ok
+        WT_HALTED=0
+        wt_trash "$co" "$GIT_WHY"
+        WT_GUARD=""
+        work_unlock
+        if [ "$WT_HALTED" = 1 ]; then
+          wt_say "left ${co#"$ROOT"/}: admission's mutex was taken or held too long; the next pass tries again"
+        else
+          OUTGROWN="${OUTGROWN}${co}
+"
+        fi
+      done
+    done
+    wt_measure_deferred
+    printf '%s' "$WT_LINES"
+    say "    ${WT_N} checkouts, $((WT_KB / 1024)) MB"
+  else
+    say "    (hooks/work-trim.sh missing)"
+  fi
+fi
+
+# ---------------------------------------------------------------------------
 # Each idle runner's _work/<repo>/ (hooks/work-trim.sh, which the
 # job-completed hook also runs on the job's own workspace). Two things:
 #   - the checkout's ignored output (build/, node_modules, test output), which
@@ -1140,7 +1347,12 @@ if command -v wt_cache_trim >/dev/null 2>&1; then
     for ws in "$d"/_work/*/; do
       ws="${ws%/}"
       case "${ws##*/}" in _*) continue ;; esac
-      wt_checkout_trim "$ws/${ws##*/}"
+      case "$OUTGROWN" in
+        *"
+$ws/${ws##*/}
+"*) ;; # the step above has it
+        *) wt_checkout_trim "$ws/${ws##*/}" ;;
+      esac
       wt_cache_trim "$ws" "$PRESSURE"
     done
     WT_GUARD=""

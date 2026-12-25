@@ -15,14 +15,14 @@ const item = (date, sku, quantity, repositoryName, unitType = sku === 'Actions s
 
 // November 2026 as GitHub reported it, trimmed.
 const NOVEMBER = [
-  item('2026-11-02T15:04:45Z', 'Actions Linux', 147, 'copilot-suite'),
+  item('2026-11-02T15:04:45Z', 'Actions Linux', 147, 'woodgrove-suite'),
   item('2026-11-02T21:52:57Z', 'Actions Linux', 42, 'actions-runners'),
   item('2026-11-02T22:48:13Z', 'Actions Windows', 22, 'fleet-runner'),
-  item('2026-11-04T00:00:00Z', 'Actions storage', 47.646660905, 'homelake'),
+  item('2026-11-04T00:00:00Z', 'Actions storage', 47.646660905, 'northwind'),
   item('2026-11-04T00:00:00Z', 'Actions storage', 1.044683693, 'fleet-runner'),
-  item('2026-11-05T00:00:00Z', 'Actions storage', 230.999123566, 'homelake'),
-  item('2026-11-05T01:00:00Z', 'Actions storage', 5.828188414, 'petcam-android'),
-  item('2026-11-05T00:00:00Z', 'Actions storage', 0.000309245, 'kitproof'),
+  item('2026-11-05T00:00:00Z', 'Actions storage', 230.999123566, 'northwind'),
+  item('2026-11-05T01:00:00Z', 'Actions storage', 5.828188414, 'lucerne-android'),
+  item('2026-11-05T00:00:00Z', 'Actions storage', 0.000309245, 'tailspin'),
   item('2026-11-05T00:00:00Z', 'Actions storage', 0.649159478, 'actions-runners'),
   item('2026-11-05T03:42:07Z', 'Actions Linux', 15, 'actions-runners'),
   item('2026-11-05T03:45:12Z', 'Actions macOS 3-core', 19, 'actions-runners'),
@@ -44,10 +44,10 @@ describe('usage', () => {
   test('storage over the floor names each repo and the SKU, largest first', () => {
     const u = evaluateUsage(NOVEMBER, { now: NOW });
     const storage = u.findings.filter((f) => f.kind === 'storage');
-    assert.deepEqual(storage.map((f) => [f.repo, f.date]), [['homelake', '2026-11-04'], ['homelake', '2026-11-05'], ['petcam-android', '2026-11-05']]);
+    assert.deepEqual(storage.map((f) => [f.repo, f.date]), [['northwind', '2026-11-04'], ['northwind', '2026-11-05'], ['lucerne-android', '2026-11-05']]);
     assert.equal(storage[1].sku, 'Actions storage');
-    assert.match(storage[1].detail, /homelake: 231 GB-hours of Actions storage on 2026-11-05/);
-    assert.ok(!storage.some((f) => f.repo === 'kitproof'), 'a crumb under 0.01 GB-h is not named');
+    assert.match(storage[1].detail, /northwind: 231 GB-hours of Actions storage on 2026-11-05/);
+    assert.ok(!storage.some((f) => f.repo === 'tailspin'), 'a crumb under 0.01 GB-h is not named');
   });
 
   test('the exempt repos neither go red nor count toward the storage floor', () => {
@@ -60,26 +60,26 @@ describe('usage', () => {
 
   test('hosted minutes outside the window are history, not today', () => {
     const u = evaluateUsage(NOVEMBER, { now: NOW });
-    assert.ok(!u.findings.some((f) => f.kind === 'hosted-minutes'), 'copilot-suite ran on 11-02');
+    assert.ok(!u.findings.some((f) => f.kind === 'hosted-minutes'), 'woodgrove-suite ran on 11-02');
     const month = evaluateUsage(NOVEMBER, { now: NOW, days: 5 });
     const mins = month.findings.filter((f) => f.kind === 'hosted-minutes');
-    assert.deepEqual(mins.map((f) => [f.repo, f.sku, f.amount]), [['copilot-suite', 'Actions Linux', 147]]);
-    assert.match(mins[0].detail, /copilot-suite: 147 GitHub-hosted minutes \(Actions Linux\) on 2026-11-02/);
+    assert.deepEqual(mins.map((f) => [f.repo, f.sku, f.amount]), [['woodgrove-suite', 'Actions Linux', 147]]);
+    assert.match(mins[0].detail, /woodgrove-suite: 147 GitHub-hosted minutes \(Actions Linux\) on 2026-11-02/);
   });
 
   test('a hosted minute in any other repo is red, however small', () => {
-    const u = evaluateUsage([item('2026-11-05T10:00:00Z', 'Actions Linux', 1, 'worklake')], { now: NOW });
-    assert.deepEqual(u.findings.map((f) => [f.kind, f.repo, f.sku]), [['hosted-minutes', 'worklake', 'Actions Linux']]);
+    const u = evaluateUsage([item('2026-11-05T10:00:00Z', 'Actions Linux', 1, 'litware')], { now: NOW });
+    assert.deepEqual(u.findings.map((f) => [f.kind, f.repo, f.sku]), [['hosted-minutes', 'litware', 'Actions Linux']]);
   });
 
   test('storage under the floor is quiet, and the floor is a setting', () => {
-    const small = [item('2026-11-05T00:00:00Z', 'Actions storage', 0.4, 'jerv'), item('2026-11-05T00:00:00Z', 'Actions storage', 0.5, 'agents')];
+    const small = [item('2026-11-05T00:00:00Z', 'Actions storage', 0.4, 'contoso'), item('2026-11-05T00:00:00Z', 'Actions storage', 0.5, 'agents')];
     assert.equal(evaluateUsage(small, { now: NOW }).findings.length, 0);
     assert.equal(evaluateUsage(small, { now: NOW, storageFloorGbh: 0.5 }).findings.length, 2);
   });
 
   test('the exempt list is a setting, compared case-insensitively', () => {
-    const u = evaluateUsage([item('2026-11-05T10:00:00Z', 'Actions Linux', 3, 'Worklake')], { now: NOW, exempt: ['worklake'] });
+    const u = evaluateUsage([item('2026-11-05T10:00:00Z', 'Actions Linux', 3, 'Litware')], { now: NOW, exempt: ['litware'] });
     assert.equal(u.findings.length, 0);
   });
 });
@@ -87,13 +87,13 @@ describe('usage', () => {
 describe('holdings', () => {
   test('a private repo with artifacts or caches is red; public and exempt repos are not', () => {
     const f = evaluateHoldings([
-      { repo: 'addisdev/radiator', private: true, caches: { count: 7, bytes: 9.7 * 1024 ** 3 }, artifacts: { count: 2, bytes: 1048576 } },
-      { repo: 'addisdev/jerv', private: true, caches: { count: 0, bytes: 0 }, artifacts: { count: 0, bytes: 0 } },
+      { repo: 'addisdev/boiler', private: true, caches: { count: 7, bytes: 9.7 * 1024 ** 3 }, artifacts: { count: 2, bytes: 1048576 } },
+      { repo: 'addisdev/contoso', private: true, caches: { count: 0, bytes: 0 }, artifacts: { count: 0, bytes: 0 } },
       { repo: 'addisdev/fleet-runner', private: true, caches: { count: 3, bytes: 1 }, artifacts: null },
       { repo: 'addisdev/public-site', private: false, caches: { count: 3, bytes: 1 }, artifacts: { count: 1, bytes: 1 } },
     ]);
-    assert.deepEqual(f.map((x) => [x.kind, x.repo, x.sku]), [['artifacts', 'radiator', 'Actions storage'], ['caches', 'radiator', 'Actions cache']]);
-    assert.match(f[1].detail, /gh cache delete --all -R addisdev\/radiator/);
+    assert.deepEqual(f.map((x) => [x.kind, x.repo, x.sku]), [['artifacts', 'boiler', 'Actions storage'], ['caches', 'boiler', 'Actions cache']]);
+    assert.match(f[1].detail, /gh cache delete --all -R addisdev\/boiler/);
   });
 });
 
@@ -101,7 +101,7 @@ describe('verdict', () => {
   test('red names the repos; green says what was checked', () => {
     const red = verdict({ account: 'addisdev', usage: NOVEMBER, holdings: [], now: NOW });
     assert.equal(red.state, 'red');
-    assert.match(red.summary, /^GitHub is running or keeping something for 2 repos: homelake/);
+    assert.match(red.summary, /^GitHub is running or keeping something for 2 repos: northwind/);
     const green = verdict({ account: 'addisdev', usage: [], holdings: [], now: NOW });
     assert.equal(green.state, 'green');
     assert.match(green.summary, /0 hosted minutes outside actions-runners and fleet-runner/);
@@ -113,7 +113,7 @@ describe('verdict', () => {
     assert.match(blind.summary, /Cannot read addisdev's Actions billing: no scope/);
     const holding = verdict({
       account: 'addisdev', usage: null, usageError: 'no scope', now: NOW,
-      holdings: [{ repo: 'addisdev/tvloop', private: true, caches: { count: 2, bytes: 10 }, artifacts: null }],
+      holdings: [{ repo: 'addisdev/tape-loop', private: true, caches: { count: 2, bytes: 10 }, artifacts: null }],
     });
     assert.equal(holding.state, 'red');
   });
@@ -165,7 +165,7 @@ describe('runBillingGuard', () => {
   }
 
   const repos = [
-    { fullName: 'addisdev/homelake', private: true, archived: false },
+    { fullName: 'addisdev/northwind', private: true, archived: false },
     { fullName: 'addisdev/old', private: true, archived: true },
     { fullName: 'addisdev/actions-runners', private: false, archived: false },
     { fullName: 'acme/other', private: true, archived: false },
@@ -174,13 +174,13 @@ describe('runBillingGuard', () => {
   test('reads usage for the month and holdings for each private repo of the account', async () => {
     const gh = fakeGh([
       [/settings\/billing\/usage\?year=2026&month=11$/, { usageItems: NOVEMBER }],
-      [/homelake\/actions\/cache\/usage/, { active_caches_count: 0, active_caches_size_in_bytes: 0 }],
-      [/homelake\/actions\/artifacts/, { total_count: 3, artifacts: [{ expired: false, size_in_bytes: 10 }, { expired: true, size_in_bytes: 99 }] }],
+      [/northwind\/actions\/cache\/usage/, { active_caches_count: 0, active_caches_size_in_bytes: 0 }],
+      [/northwind\/actions\/artifacts/, { total_count: 3, artifacts: [{ expired: false, size_in_bytes: 10 }, { expired: true, size_in_bytes: 99 }] }],
     ]);
     const r = await runBillingGuard({ gh, account: 'addisdev', repos, now: NOW });
     assert.equal(r.state, 'red');
     assert.deepEqual(gh.calls.filter((c) => c.startsWith('repos/')).sort(),
-      ['repos/addisdev/homelake/actions/artifacts?per_page=100', 'repos/addisdev/homelake/actions/cache/usage']);
+      ['repos/addisdev/northwind/actions/artifacts?per_page=100', 'repos/addisdev/northwind/actions/cache/usage']);
     const art = r.findings.find((f) => f.kind === 'artifacts');
     assert.equal(art.amount, 1, 'expired artifacts are not counted');
     assert.equal(r.reposChecked, 1);

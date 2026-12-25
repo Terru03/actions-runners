@@ -190,10 +190,10 @@ describe('speedMeasures', () => {
     db.prepare(`INSERT INTO runs (id, repo, event, head_branch, created_at, status) VALUES (1, 'o/a', 'pull_request', 'x', '2026-11-20T15:00:00Z', 'completed')`).run();
     const job = db.prepare(`INSERT INTO jobs (id, run_id, repo, name, status, conclusion, started_at, runner_name, labels, queued_ms, duration_ms)
       VALUES (?, 1, 'o/a', ?, 'completed', ?, '2026-11-20T15:00:00Z', ?, ?, ?, ?)`);
-    const one = JSON.stringify(['self-hosted', 'macOS', 'homelake']);
+    const one = JSON.stringify(['self-hosted', 'macOS', 'northwind']);
     const pool = JSON.stringify(['self-hosted', 'macOS', 'ci']);
-    job.run(1, 'test', 'success', 'forge-homelake', one, 3_600_000, 1_800_000);
-    job.run(2, 'test', 'failure', 'ultra-homelake', one, 1_800_000, 1_800_000);
+    job.run(1, 'test', 'success', 'forge-northwind', one, 3_600_000, 1_800_000);
+    job.run(2, 'test', 'failure', 'ultra-northwind', one, 1_800_000, 1_800_000);
     job.run(3, 'lint', 'success', 'forge-a', pool, 60_000, 360_000);
     job.run(4, 'lint', 'skipped', 'forge-a', pool, 9_000_000, 0);                      // skipped: never ran
     job.run(5, 'probe', 'success', 'GitHub Actions 1000011479', '["macos-latest"]', 9_000_000, 60_000); // hosted
@@ -203,7 +203,7 @@ describe('speedMeasures', () => {
     assert.equal(q.queueHours, 1.5);
     assert.equal(q.runHours, 1.1);
     assert.equal(q.p90Min, 60);
-    assert.deepEqual(q.byLabels[0], { labels: 'self-hosted,macOS,homelake', jobs: 2, queueHours: 1.5, runHours: 1, avgMin: 45 });
+    assert.deepEqual(q.byLabels[0], { labels: 'self-hosted,macOS,northwind', jobs: 2, queueHours: 1.5, runHours: 1, avgMin: 45 });
     assert.equal(q.byLabels[1].labels, 'self-hosted,macOS,ci');
     const measure = m.measures.find((x) => x.id === 'runnerQueueHours');
     assert.equal(measure.value, 1.5);

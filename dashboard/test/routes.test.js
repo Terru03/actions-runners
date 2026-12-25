@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import http from 'node:http';
 import { readFileSync } from 'node:fs';
-import { join, dirname } from 'node:path';
+import { join, dirname, delimiter } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { tmpdir } from 'node:os';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
@@ -27,10 +27,20 @@ async function startDaemon(extraEnv = {}) {
   const tokenFile = join(dir, '.fleet-token');
   const token = 'a'.repeat(64);
   writeFileSync(tokenFile, token + '\n', { mode: 0o600 });
+  // A `gh` with no login, first on PATH. The daemon collects as soon as it
+  // starts, and with the developer's login a run of this file read the whole
+  // account from an empty cache: about 700 counted calls in two minutes
+  // (2026-12-25), out of the 5,000 an hour everything on that login shares.
+  const bin = join(dir, 'bin');
+  mkdirSync(bin);
+  writeFileSync(join(bin, 'gh'), '#!/bin/sh\necho "no GitHub login in tests" >&2\nexit 1\n', { mode: 0o755 });
 
   const proc = fork(FLEETD, [], {
     env: {
       ...process.env,
+      PATH: `${bin}${delimiter}${process.env.PATH ?? ''}`,
+      GH_TOKEN: '',
+      GITHUB_TOKEN: '',
       FLEET_PORT: String(port),
       FLEET_HOST: '127.0.0.1',
       FLEET_ROOT: dir,
@@ -70,7 +80,12 @@ async function startDaemon(extraEnv = {}) {
   await new Promise((resolve, reject) => {
     const start = Date.now();
     const poll = async () => {
-      if (Date.now() - start > 10000) return reject(new Error('daemon did not start'));
+      // A minute, not ten seconds: on a Mac at load 900 no daemon made that. One
+      // that is given up is stopped, or it keeps the test process alive for good.
+      if (Date.now() - start > 60000) {
+        proc.kill();
+        return reject(new Error('daemon did not start'));
+      }
       try {
         const r = await fetch(`http://127.0.0.1:${port}/api/state`);
         if (r.ok) return resolve();
@@ -413,18 +428,18 @@ test('GET / returns 200 (static index.html)', async () => {
 });
 
 test('GET /artifacts/ serves ~/ci-artifacts read-only, behind the Host check', async () => {
-  const run = join(daemon.dir, 'ci-artifacts', 'homelake', '123-1');
+  const run = join(daemon.dir, 'ci-artifacts', 'northwind', '123-1');
   mkdirSync(run, { recursive: true });
   writeFileSync(join(run, 'shot.png'), 'png');
   const index = await fetch(url('/artifacts/'));
   assert.equal(index.status, 200);
-  assert.match(await index.text(), /href="homelake\/"/);
-  const runPage = await (await fetch(url('/artifacts/homelake/123-1/'))).text();
+  assert.match(await index.text(), /href="northwind\/"/);
+  const runPage = await (await fetch(url('/artifacts/northwind/123-1/'))).text();
   assert.match(runPage, /<img loading="lazy" src="shot\.png"/);
-  const file = await fetch(url('/artifacts/homelake/123-1/shot.png'));
+  const file = await fetch(url('/artifacts/northwind/123-1/shot.png'));
   assert.equal(file.headers.get('content-type'), 'image/png');
   assert.match(file.headers.get('content-security-policy'), /^sandbox/);
-  assert.equal((await fetch(url('/artifacts/homelake/123-1/shot.png'), { method: 'DELETE' })).status, 405);
+  assert.equal((await fetch(url('/artifacts/northwind/123-1/shot.png'), { method: 'DELETE' })).status, 405);
   assert.equal((await fetch(url('/artifacts/%2e%2e/fleet.db'))).status, 404);
   // A rebinding page arrives with its own name in Host.
   const rebound = await new Promise((resolve) => {
@@ -1177,5 +1192,23 @@ describe('public MCP listener', () => {
     assert.equal(legacy.status, 403);
     const devices = await (await fetch(`http://127.0.0.1:${d.port}/api/devices`, { headers: { authorization: `Bearer ${d.token}` } })).json();
     assert.ok(devices.devices.some((x) => x.kind === 'oauth' && x.name === 'test (OAuth)'));
+  });
+});
+
+describe('test daemon', () => {
+  test('has no GitHub login, so a test run spends nothing of the account\'s allowance', async () => {
+    const daemon = await startDaemon();
+    try {
+      let collector = null;
+      for (let i = 0; i < 100 && !collector?.lastFast; i++) {
+        ({ collector } = await (await fetch(`http://127.0.0.1:${daemon.port}/api/state`)).json());
+        if (!collector?.lastFast) await new Promise((r) => setTimeout(r, 100));
+      }
+      assert.ok(collector?.lastFast, 'the first tick finished');
+      assert.equal(collector.tokenSource, null);
+      assert.equal(collector.apiUsage.hour, null);
+    } finally {
+      daemon.kill();
+    }
   });
 });

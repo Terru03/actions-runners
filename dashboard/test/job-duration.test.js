@@ -14,7 +14,7 @@ import { openDb, correctUnrunJobs } from '../lib/db.js';
 const raw = (over = {}) => ({
   id: 1, run_id: 10, name: 'stitch', status: 'completed', conclusion: 'success',
   created_at: '2026-11-22T10:00:00Z', started_at: '2026-11-22T10:02:00Z',
-  completed_at: '2026-11-22T10:05:00Z', runner_name: 'homelake-3', runner_id: 7,
+  completed_at: '2026-11-22T10:05:00Z', runner_name: 'northwind-3', runner_id: 7,
   labels: ['self-hosted'], html_url: 'u', ...over,
 });
 
@@ -27,7 +27,7 @@ describe('shapeJob — build time is runner time', () => {
   });
 
   test('cancelled before a runner: zero duration, the whole wait is queue time', () => {
-    // The real shape of homelake's stitch rows: runner_name "", started_at = created_at.
+    // The real shape of northwind's stitch rows: runner_name "", started_at = created_at.
     const j = shapeJob('o/r', raw({
       conclusion: 'cancelled', runner_name: '', runner_id: 0,
       created_at: '2026-11-23T02:50:58Z', started_at: '2026-11-23T02:50:58Z',
@@ -52,7 +52,7 @@ describe('shapeJob — build time is runner time', () => {
     const j = shapeJob('o/r', raw({ conclusion: 'cancelled' }));
     assert.equal(j.durationMs, 3 * 60_000);
     assert.equal(j.queuedMs, 2 * 60_000);
-    assert.equal(j.runnerName, 'homelake-3');
+    assert.equal(j.runnerName, 'northwind-3');
   });
 
   test('a job still waiting is left alone (not completed, no duration yet)', () => {
@@ -94,10 +94,10 @@ describe('correctUnrunJobs — rows stored before the fix', () => {
       '2026-11-22T10:00:12Z', '', 0, 12_000);
     // Cancelled while running: untouched.
     ins.run(3, 1, 'o/r', 'stitch', 'completed', 'cancelled', '2026-11-22T10:00:00Z', '2026-11-22T10:02:00Z',
-      '2026-11-22T10:05:00Z', 'homelake-3', 120_000, 180_000);
+      '2026-11-22T10:05:00Z', 'northwind-3', 120_000, 180_000);
     // Normal success: untouched.
     ins.run(4, 1, 'o/r', 'stitch', 'completed', 'success', '2026-11-22T10:00:00Z', '2026-11-22T10:01:00Z',
-      '2026-11-22T10:04:00Z', 'homelake-3', 60_000, 180_000);
+      '2026-11-22T10:04:00Z', 'northwind-3', 60_000, 180_000);
     // Skipped with completed_at before started_at (8k such rows on ultra): untouched.
     ins.run(6, 1, 'o/r', 'lint', 'completed', 'skipped', '2026-11-22T10:00:00Z', '2026-11-22T10:00:05Z',
       '2026-11-22T10:00:01Z', null, 5_000, null);

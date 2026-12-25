@@ -17,7 +17,7 @@
 //   - The runner queue (added 2026-12-07, audit A2): a job's queued_ms, the time
 //     from GitHub creating it to a runner taking it, on self-hosted runners only.
 //     The lane figures start after a runner took the job, so a label too few
-//     runners carry (HomeLake's `homelake`, 12-02..06: 291 h queued for 70 h
+//     runners carry (Northwind's `northwind`, 12-02..06: 291 h queued for 70 h
 //     run) never shows there. A job behind `needs:` is created when its needs
 //     finish, so that wait is not in it.
 

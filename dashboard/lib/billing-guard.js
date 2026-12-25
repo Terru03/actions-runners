@@ -25,7 +25,7 @@
 
 export const DEFAULT_EXEMPT = ['actions-runners', 'fleet-runner'];
 // GB-hours a day the non-exempt repos may hold between them. One 40 MB
-// report kept a day is ~1 GB-h; homelake's screenshots were 231 GB-h on 11-05.
+// report kept a day is ~1 GB-h; northwind's screenshots were 231 GB-h on 11-05.
 export const DEFAULT_STORAGE_FLOOR_GBH = 1;
 // Today and yesterday (UTC, GitHub's billing day): a guard that looked at the
 // whole month would stay red for weeks over one fixed mistake.

@@ -8,11 +8,11 @@
 # final selected job ends, so overlapping iOS jobs cannot kill each other.
 #
 # Only runners matching FLEET_SIMULATOR_RUNNERS take a lease, but other jobs
-# boot simulators too (a repo whose runner is named ultra-homelake-2 runs
+# boot simulators too (a repo whose runner is named ultra-northwind-2 runs
 # iOS tests). A device a live host process still names (xcodebuild
 # -destination id=…, simctl, a test driver) is in use and is never shut down,
 # the rule cleanup.sh's stray pass uses. On ultra, 2026-11-12, each
-# greenfolio-ios job end shut down homelake's agent-shots simulator and Jerv's
+# adventure-ios job end shut down northwind's agent-shots simulator and Contoso's
 # mid-test, four times in 34 minutes.
 
 set -u

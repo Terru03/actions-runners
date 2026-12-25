@@ -27,7 +27,7 @@ without `--repair` — have no `--apply` because there is nothing to guard.
 | `healthctl.sh` | Install a LaunchAgent that runs `health.sh --repair` on a timer | n/a — subcommands |
 | `cleanupctl.sh` | Install a LaunchAgent that runs `cleanup.sh --apply --auto` every 15 minutes | n/a — subcommands |
 | `runs.sh` | What is building across every repo, and on which machine | read-only |
-| `cleanup.sh` | Erase idle CI simulators and AVDs (keeping runners' snapshot AVDs), stop orphaned CI emulators; prune stale DerivedData, dead simulators, old `_diag`, superseded runner versions | **yes** |
+| `cleanup.sh` | Erase idle CI simulators and AVDs (keeping runners' snapshot AVDs), stop orphaned CI emulators; prune stale DerivedData, checkouts whose `.git` outgrew the repo, dead simulators, old `_diag`, superseded runner versions | **yes** |
 | `preflight.sh` | Check a host against what the workflows assume | read-only, installs nothing |
 | `scripts/nightly-dispatch.sh` | Start each nightly suite with `gh workflow run` in its slot (00:30–04:00 Eastern) from `nightly-dispatch.tsv`; `--plan`, `--check`, `--dry-run`, `--install` | no — `--dry-run` and `--check` dispatch nothing |
 | `scripts/test-nightly-dispatch.sh` | Shell tests for the nightly dispatcher | a stand-in `gh` and a temporary folder |
@@ -50,6 +50,7 @@ without `--repair` — have no `--apply` because there is nothing to guard.
 | `scripts/check-docs.sh` | Verify the docs are internally consistent | read-only |
 | `scripts/test-drain.sh` | Shell tests for drain and resume | runs against a temporary fleet |
 | `scripts/test-ephemeral.sh` | Shell tests for the ephemeral reaper | runs against a temporary fleet |
+| `scripts/temp-leftovers.py` | Count or remove the empty folders test suites left in the temp folder, by name | **yes** with `--apply` (rmdir only; a dry run without it) |
 | `scripts/test-cleanup.sh` | Shell tests for disk cleanup | runs against a temporary fleet |
 | `scripts/test-health.sh` | Shell tests for `health.sh` | runs against a temporary fleet |
 | `scripts/test-ps-shim.sh` | Shell tests for `shims/ps` and its installer | a temporary PATH directory |
@@ -102,7 +103,7 @@ What it refuses to do:
   `xcode-<major>` and `xcode-<major>.<minor>` must match `xcodebuild -version`
   under the runner's `DEVELOPER_DIR` (`FLEET_RUNNER_DEVELOPER_DIR`) or, without
   one, the host's `xcode-select -p`: `xcode-27` matches any 27.x, `xcode-26.6`
-  only 26.6.x. Other labels are not checked. The check runs before anything is
+  only 26.6.x, selected or installed beside it. Other labels are not checked. The check runs before anything is
   downloaded or created, and the message names the label that would be true.
   `--force-xcode-label` registers anyway, with a warning. The rule is
   [`scripts/xcode-label.sh`](#scriptsxcode-labelsh).
@@ -139,9 +140,12 @@ scripts/xcode-label.sh facts [--root FLEET_ROOT]                 # selected Xcod
 ```
 
 A label names the Xcode a job **gets**: the runner's `DEVELOPER_DIR` if its
-`.env` sets one, else the selected Xcode. There is no label for "installed but
-not selected": a runner that should build with a second Xcode gets it in its
-`.env` (`FLEET_RUNNER_DEVELOPER_DIR` at registration) and that Xcode's label.
+`.env` sets one, else the selected Xcode. A runner that should build everything
+with a second Xcode gets it in its `.env` (`FLEET_RUNNER_DEVELOPER_DIR` at
+registration) and that Xcode's label. Without its own `DEVELOPER_DIR`, a label
+with a minor version (`xcode-26.6`) also holds when that Xcode is installed in
+`/Applications` beside the selected one: the job that asks for it must select it
+itself. A bare `xcode-26` must be the selected Xcode.
 A host where `xcodebuild` does not answer has no Xcode, so every `xcode-*`
 label there is wrong. `scripts/xcode-label-cases.tsv` is the case table the
 shell and JavaScript copies of the rule are both tested against.
@@ -542,9 +546,9 @@ The root half is `scripts/bootstrap-host-root.sh`. Afterwards
 Source: [`scripts/bootstrap-host.sh`](https://github.com/addisdev/actions-runners/blob/main/scripts/bootstrap-host.sh).
 
 ```bash
-scripts/bootstrap-host.sh --peer old-mac                       # what it would do
-scripts/bootstrap-host.sh --peer old-mac --apply --only xcode  # the long copy first
-scripts/bootstrap-host.sh --peer old-mac --coordinator http://old-mac:7878 --apply
+scripts/bootstrap-host.sh --peer OLDMAC01                       # what it would do
+scripts/bootstrap-host.sh --peer OLDMAC01 --apply --only xcode  # the long copy first
+scripts/bootstrap-host.sh --peer OLDMAC01 --coordinator http://OLDMAC01:7878 --apply
 ```
 
 ### `scripts/bootstrap-host-root.sh`
@@ -575,7 +579,7 @@ Source: [`scripts/host-manifest.sh`](https://github.com/addisdev/actions-runners
 
 ```bash
 scripts/host-manifest.sh                  # this host
-scripts/host-manifest.sh --diff old-mac   # parity with a peer
+scripts/host-manifest.sh --diff OLDMAC01   # parity with a peer
 scripts/host-manifest.sh --compare a.txt b.txt
 ```
 
@@ -592,9 +596,9 @@ an API budget floor. Dry run unless `--apply`.
 Source: [`scripts/handoff-label.sh`](https://github.com/addisdev/actions-runners/blob/main/scripts/handoff-label.sh).
 
 ```bash
-scripts/handoff-label.sh --host old-mac --repos owner/app,owner/site
-scripts/handoff-label.sh --host old-mac --repos owner/app --apply
-scripts/handoff-label.sh --host old-mac --repos owner/app --remove --apply
+scripts/handoff-label.sh --host OLDMAC01 --repos owner/app,owner/site
+scripts/handoff-label.sh --host OLDMAC01 --repos owner/app --apply
+scripts/handoff-label.sh --host OLDMAC01 --repos owner/app --remove --apply
 ```
 
 ### `scripts/test-bootstrap.sh`
@@ -1050,6 +1054,32 @@ Source: [`hooks/emulator-control.sh`](https://github.com/addisdev/actions-runner
 hooks/tests/emulator.sh   # stand-in emulators, fake adb; no real emulator is touched
 ```
 
+### `hooks/proc-reap.sh`
+
+Internal helper used by both job hooks and by every `cleanup.sh` pass. Stops
+the processes a finished job left running in its runner's `_work`, such as the
+web servers Playwright starts detached and cannot stop when a cancelled run is
+SIGKILLed. GitHub's own orphan scan does not find them where
+[`shims/ps`](#scriptsinstall-ps-shimsh) is installed.
+
+A process tree is stopped only when its top process belongs to launchd, runs as
+the runner user, and has its working directory or executable inside that
+runner's `_work`. A running job hangs off its `Runner.Listener`, so it never
+matches. Kept: anything with a terminal, anything with an empty
+`RUNNER_TRACKING_ID` (the documented way to outlive a job), anything whose
+environment can be read and holds no tracking id, and the daemons the host
+shares (adb, Gradle, Kotlin, emulators, simulators). `started` takes only what
+began before this job's worker; `sweep` takes only runners with no job.
+SIGTERM comes first, SIGKILL after `FLEET_PROC_REAP_TERM_WAIT_S`. Each stopped
+tree is one line in the job log and in `dashboard/logs/proc-reap.ndjson`. See
+[Leftover process variables](../configuration.md#leftover-process-variables).
+Source: [`hooks/proc-reap.sh`](https://github.com/addisdev/actions-runners/blob/main/hooks/proc-reap.sh).
+
+```bash
+hooks/proc-reap.sh sweep --dry-run   # what would be stopped, and what is kept and why
+hooks/tests/proc-reap.sh             # real processes in a throwaway fleet root
+```
+
 ### `hooks/shm-reap.sh`
 
 Internal helper used by both job hooks. Removes System V shared memory segments
@@ -1268,6 +1298,31 @@ than a copy of its logic. Most of the assertions are about refusals — that a
 busy runner is not interrupted, that `health.sh --repair` does not revive a
 drained runner, that `../escape` and `a/b` are rejected. Exits non-zero if any
 test fails.
+
+### `scripts/temp-leftovers.py`
+
+Counts the empty folders test suites left in the user's temp folder, or removes
+them with `--apply`. `cleanup.sh` runs it in its full pass when
+`FLEET_CLEANUP_TMP_NAMES` is set.
+Source: [`scripts/temp-leftovers.py`](https://github.com/addisdev/actions-runners/blob/main/scripts/temp-leftovers.py).
+
+```bash
+scripts/temp-leftovers.py --names "myapp-test-* tmp????????/fixtures"   # dry run
+scripts/temp-leftovers.py --names "..." --list names.txt                # and write every name
+scripts/temp-leftovers.py --names "..." --apply                         # remove them
+```
+
+| Flag | |
+|---|---|
+| `--names` | Required. Space-separated shell patterns. `name/child` matches only a folder that holds `child`; `name/` only one that holds nothing. |
+| `--days` | Unchanged for this many days. Default 4, at least 1. |
+| `--list` | Write the names that qualify, with the day each was made, to a file. |
+| `--dir` | Another folder than the user's temp folder. |
+| `--apply` | Remove them. |
+
+It refuses a pattern that would match the system's own folders, keeps a folder
+with any file in it or one a process has open or names, and removes nothing when
+`lsof` or `ps` does not answer.
 
 ### `scripts/test-cleanup.sh`
 

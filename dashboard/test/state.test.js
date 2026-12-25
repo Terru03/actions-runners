@@ -88,10 +88,10 @@ describe('deriveDrift — role-aware label-mismatch', () => {
     assert.equal(mismatch.length, 1, 'different unroled labels should still alert');
   });
 
-  test('a signing runner beside the CI runner is a sibling, not drift (forge-homelake, 12-01)', () => {
+  test('a signing runner beside the CI runner is a sibling, not drift (forge-northwind, 12-01)', () => {
     const runners = [
-      runner({ name: 'forge-homelake', extraLabels: ['handoff', 'homelake'] }),
-      runner2({ name: 'forge-homelake-release', extraLabels: ['apple-release', 'xcode-27'] }),
+      runner({ name: 'forge-northwind', extraLabels: ['handoff', 'northwind'] }),
+      runner2({ name: 'forge-northwind-release', extraLabels: ['apple-release', 'xcode-27'] }),
     ];
     const drift = deriveDrift({ runners, elsewhere: [], active: [], repos: [] });
     assert.equal(drift.filter((d) => d.kind === 'label-mismatch').length, 0);

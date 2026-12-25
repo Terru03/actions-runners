@@ -15,7 +15,7 @@ describe('helpers', () => {
   test('a path splits into decoded segments below /artifacts', () => {
     assert.deepEqual(splitArtifactPath('/artifacts/'), []);
     assert.deepEqual(splitArtifactPath('/artifacts'), []);
-    assert.deepEqual(splitArtifactPath('/artifacts/homelake/123-1/agent%20shots/a.png'), ['homelake', '123-1', 'agent shots', 'a.png']);
+    assert.deepEqual(splitArtifactPath('/artifacts/northwind/123-1/agent%20shots/a.png'), ['northwind', '123-1', 'agent shots', 'a.png']);
     assert.equal(splitArtifactPath('/api/state'), null);
     assert.equal(splitArtifactPath('/artifactsx/a'), null);
   });
@@ -56,7 +56,7 @@ describe('/artifacts', () => {
   before(async () => {
     base = mkdtempSync(join(tmpdir(), 'artifacts-test-'));
     root = join(base, 'ci-artifacts');
-    const run = join(root, 'homelake', '41818023625-1');
+    const run = join(root, 'northwind', '41818023625-1');
     mkdirSync(join(run, 'agent-shots-ios'), { recursive: true });
     mkdirSync(join(run, 'TestResults.xcresult', 'Data'), { recursive: true });
     mkdirSync(join(run, 'playwright-report'), { recursive: true });
@@ -68,12 +68,12 @@ describe('/artifacts', () => {
     writeFileSync(join(run, 'build.log'), 'line 1\nline 2\n');
     writeFileSync(join(run, 'app-debug.apk'), 'apk');
     writeFileSync(join(run, '.hidden'), 'secret');
-    const older = join(root, 'homelake', '41700000000-2');
+    const older = join(root, 'northwind', '41700000000-2');
     mkdirSync(older, { recursive: true });
     writeFileSync(join(older, 'a.txt'), 'a');
     const t = (Date.now() - 6 * 3600_000) / 1000;
     utimesSync(older, t, t);
-    mkdirSync(join(root, 'jerv'), { recursive: true });
+    mkdirSync(join(root, 'contoso'), { recursive: true });
     // Outside the root: a secret, and links a job could leave pointing at it.
     writeFileSync(join(base, 'outside.txt'), 'outside');
     symlinkSync(join(base, 'outside.txt'), join(run, 'escape.txt'));
@@ -84,7 +84,7 @@ describe('/artifacts', () => {
       handleArtifacts(req, res, url, {
         root,
         rootLabel: '~/ci-artifacts',
-        githubRepo: (name) => (name === 'homelake' ? 'addisdev/homelake' : null),
+        githubRepo: (name) => (name === 'northwind' ? 'addisdev/northwind' : null),
       }).catch((err) => { res.writeHead(500); res.end(err.message); });
     });
     await new Promise((r) => server.listen(0, '127.0.0.1', r));
@@ -104,10 +104,10 @@ describe('/artifacts', () => {
     assert.equal(r.status, 200);
     assert.match(r.headers.get('content-type'), /text\/html/);
     const html = await r.text();
-    assert.match(html, /href="homelake\/">homelake</);
-    assert.match(html, /href="jerv\/">jerv</);
+    assert.match(html, /href="northwind\/">northwind</);
+    assert.match(html, /href="contoso\/">contoso</);
     assert.match(html, /2 repositories/);
-    assert.match(html, /<td class="num">2<\/td>/, 'homelake has two runs');
+    assert.match(html, /<td class="num">2<\/td>/, 'northwind has two runs');
   });
 
   test('/artifacts without the slash redirects', async () => {
@@ -117,52 +117,52 @@ describe('/artifacts', () => {
   });
 
   test('a repository lists its runs newest first, linked to the run log', async () => {
-    const html = await (await get('/artifacts/homelake/')).text();
+    const html = await (await get('/artifacts/northwind/')).text();
     const newer = html.indexOf('41818023625-1/');
     const older = html.indexOf('41700000000-2/');
     assert.ok(newer > 0 && older > newer, 'newest first');
-    assert.match(html, /github\.com\/addisdev\/homelake\/actions\/runs\/41818023625\/attempts\/1/);
+    assert.match(html, /github\.com\/addisdev\/northwind\/actions\/runs\/41818023625\/attempts\/1/);
   });
 
   test('a run shows images as a grid, the report as a page, the rest as downloads', async () => {
-    const r = await get('/artifacts/homelake/41818023625-1/agent-shots-ios/');
+    const r = await get('/artifacts/northwind/41818023625-1/agent-shots-ios/');
     const html = await r.text();
     assert.match(html, /<img loading="lazy" src="today\.png"/);
     assert.match(html, /src="day%20%3Cb%3E\.png" alt="day &lt;b&gt;\.png"/, 'names are escaped');
-    const run = await (await get('/artifacts/homelake/41818023625-1/')).text();
+    const run = await (await get('/artifacts/northwind/41818023625-1/')).text();
     assert.match(run, /href="TestResults\.xcresult\/\?zip=1">zip</);
     assert.match(run, /href="app-debug\.apk" download/);
     assert.match(run, /href="build\.log" target="_blank"/);
     assert.match(run, /run 41818023625 attempt 1 on GitHub/);
     assert.doesNotMatch(run, /\.hidden/);
-    const report = await (await get('/artifacts/homelake/41818023625-1/playwright-report/')).text();
+    const report = await (await get('/artifacts/northwind/41818023625-1/playwright-report/')).text();
     assert.match(report, /Open index\.html/);
   });
 
   test('a folder without the slash redirects so its relative links work', async () => {
-    const r = await get('/artifacts/homelake/41818023625-1');
+    const r = await get('/artifacts/northwind/41818023625-1');
     assert.equal(r.status, 301);
-    assert.equal(r.headers.get('location'), '/artifacts/homelake/41818023625-1/');
+    assert.equal(r.headers.get('location'), '/artifacts/northwind/41818023625-1/');
   });
 
   test('files are served with their type, sandboxed', async () => {
-    const png = await get('/artifacts/homelake/41818023625-1/agent-shots-ios/today.png');
+    const png = await get('/artifacts/northwind/41818023625-1/agent-shots-ios/today.png');
     assert.equal(png.status, 200);
     assert.equal(png.headers.get('content-type'), 'image/png');
     assert.equal(Number(png.headers.get('content-length')), 8);
-    const page = await get('/artifacts/homelake/41818023625-1/playwright-report/index.html');
+    const page = await get('/artifacts/northwind/41818023625-1/playwright-report/index.html');
     assert.match(page.headers.get('content-type'), /text\/html/);
     assert.match(page.headers.get('content-security-policy'), /^sandbox allow-scripts/);
     assert.doesNotMatch(page.headers.get('content-security-policy'), /allow-same-origin/);
-    const log = await get('/artifacts/homelake/41818023625-1/build.log');
+    const log = await get('/artifacts/northwind/41818023625-1/build.log');
     assert.match(log.headers.get('content-type'), /text\/plain/);
     assert.equal(await log.text(), 'line 1\nline 2\n');
-    const apk = await get('/artifacts/homelake/41818023625-1/app-debug.apk');
+    const apk = await get('/artifacts/northwind/41818023625-1/app-debug.apk');
     assert.match(apk.headers.get('content-disposition'), /^attachment; filename="app-debug\.apk"/);
   });
 
   test('a range is answered with 206', async () => {
-    const r = await get('/artifacts/homelake/41818023625-1/build.log', { headers: { range: 'bytes=0-5' } });
+    const r = await get('/artifacts/northwind/41818023625-1/build.log', { headers: { range: 'bytes=0-5' } });
     assert.equal(r.status, 206);
     assert.equal(r.headers.get('content-range'), 'bytes 0-5/14');
     assert.equal(await r.text(), 'line 1');
@@ -170,7 +170,7 @@ describe('/artifacts', () => {
 
   test('a bundle downloads as a zip built on the fly', async (t) => {
     try { execFileSync('zip', ['-v'], { stdio: 'ignore' }); } catch { return t.skip('zip is not installed'); }
-    const r = await get('/artifacts/homelake/41818023625-1/TestResults.xcresult/?zip=1');
+    const r = await get('/artifacts/northwind/41818023625-1/TestResults.xcresult/?zip=1');
     assert.equal(r.status, 200);
     assert.equal(r.headers.get('content-type'), 'application/zip');
     assert.match(r.headers.get('content-disposition'), /TestResults\.xcresult\.zip/);
@@ -184,15 +184,15 @@ describe('/artifacts', () => {
   });
 
   test('a whole repository is not offered as one zip', async () => {
-    const r = await get('/artifacts/homelake/?zip=1');
+    const r = await get('/artifacts/northwind/?zip=1');
     assert.equal(r.status, 200);
     assert.match(r.headers.get('content-type'), /text\/html/);
   });
 
   test('nothing outside the root is reachable, by .. or by a symlink', async () => {
-    for (const p of ['/artifacts/../outside.txt', '/artifacts/%2e%2e/outside.txt', '/artifacts/homelake/..%2f..%2foutside.txt',
-      '/artifacts/homelake/41818023625-1/escape.txt', '/artifacts/homelake/41818023625-1/escape-dir/outside.txt',
-      '/artifacts/homelake/41818023625-1/escape-dir/', '/artifacts/homelake/41818023625-1/.hidden']) {
+    for (const p of ['/artifacts/../outside.txt', '/artifacts/%2e%2e/outside.txt', '/artifacts/northwind/..%2f..%2foutside.txt',
+      '/artifacts/northwind/41818023625-1/escape.txt', '/artifacts/northwind/41818023625-1/escape-dir/outside.txt',
+      '/artifacts/northwind/41818023625-1/escape-dir/', '/artifacts/northwind/41818023625-1/.hidden']) {
       const r = await get(p);
       assert.equal(r.status, 404, p);
       assert.doesNotMatch(await r.text(), /outside|secret/, p);
@@ -201,7 +201,7 @@ describe('/artifacts', () => {
 
   test('a zipped run leaves out symlinks instead of following them', async (t) => {
     try { execFileSync('zip', ['-v'], { stdio: 'ignore' }); } catch { return t.skip('zip is not installed'); }
-    const r = await get('/artifacts/homelake/41818023625-1/?zip=1');
+    const r = await get('/artifacts/northwind/41818023625-1/?zip=1');
     assert.equal(r.status, 200);
     const body = Buffer.from(await r.arrayBuffer());
     assert.equal(body.includes(Buffer.from('outside')), false, 'nothing from outside the root');
@@ -216,10 +216,10 @@ describe('/artifacts', () => {
 
   test('it is read only', async () => {
     for (const method of ['POST', 'PUT', 'DELETE']) {
-      const r = await get('/artifacts/homelake/41818023625-1/build.log', { method });
+      const r = await get('/artifacts/northwind/41818023625-1/build.log', { method });
       assert.equal(r.status, 405, method);
     }
-    assert.ok(readdirSync(join(root, 'homelake')).length === 2);
+    assert.ok(readdirSync(join(root, 'northwind')).length === 2);
   });
 
   test('a missing root is an empty index, not an error', async () => {
@@ -230,7 +230,7 @@ describe('/artifacts', () => {
   });
 
   test('resolveUnder refuses a path that resolves outside the root', async () => {
-    assert.equal(await resolveUnder(root, ['homelake', '41818023625-1', 'escape.txt']), null);
-    assert.ok(await resolveUnder(root, ['homelake']));
+    assert.equal(await resolveUnder(root, ['northwind', '41818023625-1', 'escape.txt']), null);
+    assert.ok(await resolveUnder(root, ['northwind']));
   });
 });

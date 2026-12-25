@@ -75,9 +75,9 @@ describe('precedence', () => {
 // the primary 18 times and woke ultra's whole overflow tier each time.
 describe('a GitHub-only registration offline', () => {
   const ghOnly = (extra = {}) => ({
-    name: 'RL6P9G7WYT-copilot-suite', repo: 'acme/copilot-suite', launchdState: 'dead', drainState: null,
+    name: 'OLDMAC01-woodgrove-suite', repo: 'acme/woodgrove-suite', launchdState: 'dead', drainState: null,
     registered: true, ghUnknown: false, ghStatus: 'offline', ghBusy: false, workingLocally: false,
-    labels: ['self-hosted', 'macOS', 'copilot-suite'], hostId: null, unattributed: true, ...extra,
+    labels: ['self-hosted', 'macOS', 'woodgrove-suite'], hostId: null, unattributed: true, ...extra,
   });
   const after = (snapshot, now) => {
     const t = createVerdictTracker();
@@ -90,7 +90,7 @@ describe('a GitHub-only registration offline', () => {
     s.snapshot.fleetRunners = [...(s.snapshot.fleetRunners ?? []), ghOnly()];
     const r = after(s.snapshot, s.now);
     assert.ok(!r.verdict.open.some((o) => o.id === 'dead-service'), r.verdict.open.map((o) => o.id).join(','));
-    const st = r.runners.get('RL6P9G7WYT-copilot-suite');
+    const st = r.runners.get('OLDMAC01-woodgrove-suite');
     assert.equal(st.state, 'offline');
     assert.equal(st.unattributed, true);
     assert.match(st.detail, /machine the fleet does not watch/);
@@ -105,7 +105,7 @@ describe('a GitHub-only registration offline', () => {
 
   test('a runner that lives on the host and died still opens it', () => {
     const s = SCENARIOS.quiet();
-    s.snapshot.fleetRunners = [...(s.snapshot.fleetRunners ?? []), ghOnly({ name: 'forge-copilot-suite', unattributed: false, hostId: 'forge' })];
+    s.snapshot.fleetRunners = [...(s.snapshot.fleetRunners ?? []), ghOnly({ name: 'forge-woodgrove-suite', unattributed: false, hostId: 'forge' })];
     const r = after(s.snapshot, s.now);
     assert.equal(r.verdict.id, 'dead-service');
   });
@@ -447,17 +447,17 @@ describe('loadFailureFacts', () => {
       const now = LIVE_TS;
       const iso = (m) => new Date(now - m * 60000).toISOString();
       db.prepare('INSERT INTO runs (id, repo, workflow_name, status, conclusion, run_started_at) VALUES (?,?,?,?,?,?)')
-        .run(47752325867, 'addisdev/agents', 'ci', 'completed', 'failure', iso(35));
+        .run(47752325867, 'addisdev/bots', 'ci', 'completed', 'failure', iso(35));
       const ins = db.prepare(`INSERT INTO jobs (id, run_id, repo, name, status, conclusion, started_at, completed_at,
         runner_name, failure_class, hold_s, work_passed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
       // Attempt 1, hours earlier: before this attempt began, so not this result.
-      ins.run(1, 47752325867, 'addisdev/agents', 'kit-library', 'completed', 'cancelled', iso(100), iso(70), 'forge-agents-2', 'admission-hold', 1472, 0);
-      ins.run(2, 47752325867, 'addisdev/agents', 'kit-library', 'completed', 'cancelled', iso(31), iso(1.1), 'forge-agents-4', 'admission-hold', 1535, 1);
-      ins.run(3, 47752325867, 'addisdev/agents', 'gate', 'completed', 'failure', iso(1.05), iso(1), 'forge-agents-3', 'job-failed', null, null);
+      ins.run(1, 47752325867, 'addisdev/bots', 'kit-library', 'completed', 'cancelled', iso(100), iso(70), 'forge-bots-2', 'admission-hold', 1472, 0);
+      ins.run(2, 47752325867, 'addisdev/bots', 'kit-library', 'completed', 'cancelled', iso(31), iso(1.1), 'forge-bots-4', 'admission-hold', 1535, 1);
+      ins.run(3, 47752325867, 'addisdev/bots', 'gate', 'completed', 'failure', iso(1.05), iso(1), 'forge-bots-3', 'job-failed', null, null);
       const f = loadFailureFacts(db, now);
       assert.equal(f.recentFailures.length, 1);
       const r = f.recentFailures[0];
-      assert.deepEqual([r.cls, r.heldS, r.workPassed, r.runner], ['admission-hold', 1535, true, 'forge-agents-4']);
+      assert.deepEqual([r.cls, r.heldS, r.workPassed, r.runner], ['admission-hold', 1535, true, 'forge-bots-4']);
       const { s: sc, r: rv } = run('quiet');
       const row = buildGlance(sc.snapshot, rv, { now: sc.now, failures: f.recentFailures }).failures[0];
       assert.deepEqual([row.cls, row.notYourCode, row.heldS, row.workPassed], ['admission-hold', true, 1535, true]);

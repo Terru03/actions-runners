@@ -57,18 +57,18 @@ complete() {
 echo "== whose AVD is it =="
 # shellcheck source=hooks/emulator-control.sh
 . "$HOOKS/emulator-control.sh"
-K="ultra-jerv ultra-jerv-2 ultra-greenfolio-android ultra-dozehound-firetv"
-ok "a plain AVD" "$(emu_avd_owner ci-ultra-jerv "$K")" "ultra-jerv plain here"
-ok "the longest runner wins" "$(emu_avd_owner ci-ultra-jerv-2 "$K")" "ultra-jerv-2 plain here"
-ok "a phone snapshot AVD" "$(emu_avd_owner ci-ultra-greenfolio-android-a34-google_apis-pixel_6 "$K")" \
-  "ultra-greenfolio-android snapshot here"
-ok "a TV snapshot AVD" "$(emu_avd_owner ci-ultra-dozehound-firetv-a34-android-tv-tv_1080p "$K")" \
-  "ultra-dozehound-firetv snapshot here"
-ok "ultra-jerv-2's snapshot AVD is not ultra-jerv's" \
-  "$(emu_avd_owner ci-ultra-jerv-2-a34-google_apis-pixel_6 "$K")" "ultra-jerv-2 snapshot here"
+K="ultra-contoso ultra-contoso-2 ultra-adventure-android ultra-wingtip-firetv"
+ok "a plain AVD" "$(emu_avd_owner ci-ultra-contoso "$K")" "ultra-contoso plain here"
+ok "the longest runner wins" "$(emu_avd_owner ci-ultra-contoso-2 "$K")" "ultra-contoso-2 plain here"
+ok "a phone snapshot AVD" "$(emu_avd_owner ci-ultra-adventure-android-a34-google_apis-pixel_6 "$K")" \
+  "ultra-adventure-android snapshot here"
+ok "a TV snapshot AVD" "$(emu_avd_owner ci-ultra-wingtip-firetv-a34-android-tv-tv_1080p "$K")" \
+  "ultra-wingtip-firetv snapshot here"
+ok "ultra-contoso-2's snapshot AVD is not ultra-contoso's" \
+  "$(emu_avd_owner ci-ultra-contoso-2-a34-google_apis-pixel_6 "$K")" "ultra-contoso-2 snapshot here"
 ok "a snapshot AVD of a runner that is gone" \
-  "$(emu_avd_owner ci-ultra-jerv-9-a34-google_apis-pixel_6 "$K")" "ultra-jerv-9 snapshot gone"
-ok "a screenshot AVD" "$(emu_avd_owner shots-ultra-jerv "$K")" "ultra-jerv plain here"
+  "$(emu_avd_owner ci-ultra-contoso-9-a34-google_apis-pixel_6 "$K")" "ultra-contoso-9 snapshot gone"
+ok "a screenshot AVD" "$(emu_avd_owner shots-ultra-contoso "$K")" "ultra-contoso plain here"
 ok "not a runner's AVD" "$(emu_avd_owner fleet-explore-1 "$K" || echo none)" "none"
 
 echo "== job end: this runner's emulator is stopped with emu kill, nobody else's =="

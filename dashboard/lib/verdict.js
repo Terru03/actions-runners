@@ -474,8 +474,8 @@ export function computeVerdict(snapshot, facts = {}, opts = {}) {
   // A GitHub-only registration (lib/fleet.js `unattributed`) is no service
   // the fleet runs, and health repair cannot touch it: posture lists it as a
   // stale registration instead (lib/posture.js `github-only-runners`). On
-  // 2026-12-06 two of them, a retired host's RL6P9G7WYT-copilot-suite and the
-  // work Mac's worklake-mac, flapped this rung all day.
+  // 2026-12-06 two of them, a retired host's OLDMAC01-woodgrove-suite and the
+  // work Mac's litware-mac, flapped this rung all day.
   const dead = inState('dead', 'offline').filter((r) => !r.unattributed);
   const downQueued = queue.filter((q) => q.cause === 'runner-down');
   if (dead.length || downQueued.length) {
@@ -570,7 +570,7 @@ export function computeVerdict(snapshot, facts = {}, opts = {}) {
       // The repos whose jobs GitHub refused. A block is per repo in practice:
       // the account's included minutes run out for private repos on
       // GitHub-hosted runners, while public repos and self-hosted runners go
-      // on (2026-10-24: petcam-* refused, the kit's self-hosted PRs merely
+      // on (2026-10-24: lucerne-* refused, the kit's self-hosted PRs merely
       // queued). `cockpit wait` stops only for these repos, or for a run of
       // its own queued on GitHub-hosted runners.
       repos: refused,

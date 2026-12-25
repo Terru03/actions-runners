@@ -211,7 +211,7 @@ and its p90 from its own releases, slack 120 s:
 | unlimited | 175 | 0 | 4 |
 
 27 had no affordable budget and 7 too few runs to plan with. The 27 are
-homelake's Android `agent-shots`: `timeout-minutes: 30` for runs of 22 to 27
+northwind's Android `agent-shots`: `timeout-minutes: 30` for runs of 22 to 27
 min, so any hold over about 3 min loses it; only a longer timeout or a slot of
 its own saves it. (Its iOS twin, also `agent-shots`, has 60.) 2 is the default: three quarters
 of the saving for at most two jobs over the limit, with the memory hold still
@@ -482,7 +482,7 @@ all cells from the same repo land on the same pool.
 
 1. Keep `FLEET_ADMIT_MODE=observe` for the first two weeks of matrix runs.
 2. Watch the Capacity tab's E2E queue p95 and host pressure charts. Matrix runs
-   for Greenfolio (6 cells) and Dozehound (4 cells) are the stress drivers.
+   for Adventure (6 cells) and Wingtip (4 cells) are the stress drivers.
 3. Compare `.playwright-outcomes.ndjson` growth to the `test_outcomes` DB table
    (ingested each tick by the daemon).
 4. When host pressure stays below "warning" on three consecutive matrix days,
@@ -552,7 +552,7 @@ that it skips the heavy limit.
 
 **What it shows.** A job yielding to a priority job is held with the reason
 `a priority PR is next: <repo>#<pr>`: the runner reads `held: a priority PR
-is next: homelake#512` in `cockpit why` and on the Overview, and the Capacity
+is next: northwind#512` in `cockpit why` and on the Overview, and the Capacity
 tab's "Waiting now" table says the same. The priority job's own runner reads
 `held (priority PR #512): <reason>`. A hold whose reason changes kind after it
 began logs `hold-reason`, so the dashboard shows why a job waits now, and
