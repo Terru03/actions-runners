@@ -10,6 +10,14 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ### Fixed
 
+- **`cleanup.sh` asks the dashboard which runners are busy, not GitHub.** Each full
+  pass asked GitHub once per repository and never for free, since `gh api` sends no
+  ETag: 83 calls a pass on two hosts, about 290 an hour. The dashboard already
+  holds the list, so a pass reads it once and asks GitHub only for repositories it
+  cannot answer for, or for all of them when it is down or more than
+  `FLEET_CLEANUP_STATE_MAX_AGE_S` (180) seconds behind. A runner with a live
+  `Runner.Worker` counts as busy whatever the dashboard says. The log names the
+  source and counts the calls.
 - **The daemon keeps to its share of GitHub's allowance again.** GitHub gives one
   login two allowances of 5,000 calls an hour, each with its own reset: Actions
   calls, check runs and statuses use one, pulls, labels and the repository list

@@ -421,9 +421,14 @@ say "==> $(date '+%F %T')  free ${FREE_NOW} GB (${PLAIN_NOW} GB without purgeabl
 # other host's busy runners came back too, and each host's host-wide steps
 # waited on the other's jobs and almost never ran.
 LOCAL=" "
+# One line per runner whose repository can be read: repository, name, directory.
+LOCAL_ROWS=""
 for d in "$ROOT"/*/; do
   [ -f "$d/.runner" ] || continue
-  LOCAL="$LOCAL$(runner_name "$d") "
+  name="$(runner_name "$d")"
+  LOCAL="$LOCAL$name "
+  repo=$(python3 -c "import json;print(json.load(open('$d/.runner',encoding='utf-8-sig'))['gitHubUrl'].split('github.com/')[-1])" 2>/dev/null) || continue
+  LOCAL_ROWS="$LOCAL_ROWS$repo"$'\t'"$name"$'\t'"${d%/}"$'\n'
 done
 rm -f /tmp/.cleanup-gh-failed
 # One repository's busy runners. Asked eight at a time, each for at most GH_S
@@ -446,11 +451,86 @@ repo_busy() {
   return 0
 }
 export -f repo_busy
-for d in "$ROOT"/*/; do
-  [ -f "$d/.runner" ] || continue
-  repo=$(python3 -c "import json;print(json.load(open('$d/.runner',encoding='utf-8-sig'))['gitHubUrl'].split('github.com/')[-1])" 2>/dev/null) || continue
-  echo "$repo"
-done | sort -u | GH_S="$GH_S" xargs -P 8 -I{} bash -c 'repo_busy "$1"' _ {} > /tmp/.cleanup-busy 2>/dev/null
+# The dashboard already holds this answer: it lists every repository's runners on
+# each tick, free while nothing changed, where `gh api` sends no ETag and always
+# costs a call. One call per repository per pass was about 290 an hour from two
+# hosts (2026-12-25), out of the 5,000 the whole login shares. So ask it first,
+# once, and ask GitHub only for the repositories it cannot answer for.
+#
+# On an agent host 127.0.0.1:$FLEET_PORT is the coordinator's (a tunnel), whose
+# `.runners` are its own host's only; `.fleetRunners` has every host's.
+#
+# It answers for a repository only when every runner this host has there is
+# listed with a GitHub state fetched on that tick: a failed fetch leaves
+# ghUnknown, or no entry at all. Its last tick can be a couple of minutes old, so
+# for those runners a Runner.Worker running here counts as busy too: that is a
+# job GitHub gave the runner since. If ps fails, the dashboard is not used.
+#
+# Prints "busy NAME" and "ask REPO" lines, then "ok AGE" when the answer may be
+# used; "why TEXT" instead when it may not.
+STATE_URL="${FLEET_CLEANUP_STATE_URL-http://127.0.0.1:${FLEET_PORT:-7878}/api/state}"
+STATE_MAX_AGE_S="${FLEET_CLEANUP_STATE_MAX_AGE_S:-180}"
+case "$STATE_MAX_AGE_S" in '' | *[!0-9]*) STATE_MAX_AGE_S=180 ;; esac
+dashboard_busy() {
+  local procs state
+  [ -n "$STATE_URL" ] || { printf 'why\tFLEET_CLEANUP_STATE_URL is empty\n'; return 0; }
+  state="$(curl -fsS --max-time 10 "$STATE_URL" 2>/dev/null)" && [ -n "$state" ] \
+    || { printf 'why\tthe dashboard did not answer\n'; return 0; }
+  # After the dashboard's answer, not before: a job that starts in between is
+  # then in one of the two.
+  procs="$("${FLEET_PS:-/bin/ps}" -axo command= 2>/dev/null)" \
+    || { printf 'why\tps failed\n'; return 0; }
+  printf '%s' "$state" \
+    | ROWS="$LOCAL_ROWS" MAX_AGE_S="$STATE_MAX_AGE_S" \
+      WORKERS="$(printf '%s\n' "$procs" | grep -F Runner.Worker)" python3 -c '
+import json, os, sys, time
+try:
+    state = json.load(sys.stdin)
+    age = time.time() - state["collector"]["lastFast"] / 1000
+    listed = [r for k in ("runners", "fleetRunners") for r in state.get(k) or []]
+    known = {(r["repo"], r["name"]) for r in listed
+             if r.get("registered") is True and not r.get("ghUnknown")
+             and isinstance(r.get("ghBusy"), bool)}
+    busy = {(r["repo"], r["name"]) for r in listed if r.get("ghBusy")}
+except Exception:
+    print("why\tthe dashboard answer could not be read")
+    sys.exit()
+# A tick from the future is a wrong clock, so its age says nothing.
+if state.get("starting") or not -30 <= age <= int(os.environ["MAX_AGE_S"]):
+    print("why\tthe dashboard is stale (last tick %d s ago)" % age)
+    sys.exit()
+rows = [line.split("\t") for line in os.environ["ROWS"].splitlines()]
+workers = os.environ["WORKERS"].splitlines()
+repos = {repo for repo, _, _ in rows}
+ask = {repo for repo, name, _ in rows if (repo, name) not in known}
+names = {name for repo, name in busy if repo in repos}
+names |= {name for repo, name, d in rows
+          if repo not in ask and any(w.startswith(d + "/bin") for w in workers)}
+for name in sorted(names):
+    print("busy\t" + name)
+for repo in sorted(ask):
+    print("ask\t" + repo)
+print("ok\t%d" % age)
+' 2>/dev/null
+}
+REPOS="$(printf '%s' "$LOCAL_ROWS" | cut -f1 | sort -u)"
+REPOS_N="$(printf '%s' "$REPOS" | grep -c .)"
+ASK="$REPOS"
+: > /tmp/.cleanup-busy
+DASH="$(dashboard_busy)"
+DASH_AGE="$(printf '%s\n' "$DASH" | sed -n $'s/^ok\t//p')"
+if [ -n "$DASH_AGE" ]; then
+  ASK="$(printf '%s\n' "$DASH" | sed -n $'s/^ask\t//p')"
+  printf '%s\n' "$DASH" | sed -n $'s/^busy\t//p' | grep -E '^[A-Za-z0-9._-]+$' > /tmp/.cleanup-busy
+fi
+ASK_N="$(printf '%s' "$ASK" | grep -c .)"
+if [ -n "$DASH_AGE" ]; then
+  say "(busy runners: the dashboard answered for $((REPOS_N - ASK_N)) of ${REPOS_N} repositories, ${DASH_AGE} s old; GitHub asked ${ASK_N} times)"
+else
+  why="$(printf '%s\n' "$DASH" | sed -n $'s/^why\t//p')"
+  say "(busy runners: ${why:-the dashboard answer could not be read}; GitHub asked ${ASK_N} times)"
+fi
+printf '%s\n' "$ASK" | grep . | GH_S="$GH_S" xargs -P 8 -I{} bash -c 'repo_busy "$1"' _ {} >> /tmp/.cleanup-busy 2>/dev/null
 # A runner held by the admission hook is "busy" to GitHub but is running
 # nothing: its job is parked before its first step, waiting for a slot or for
 # disk. Counting those as busy deadlocked the fleet on 2026-09-30 — the disk

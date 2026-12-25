@@ -76,7 +76,9 @@ Used by `cleanup.sh` and `cleanupctl.sh`. See
 
 | Variable | Default | What it does |
 |---|---|---|
-| `FLEET_CLEANUP_GH_TIMEOUT_S` | `30` | How long `cleanup.sh` waits for each repository's busy runners from GitHub (eight are asked at a time). One that does not answer counts as failed: the admission slots decide. |
+| `FLEET_CLEANUP_STATE_URL` | `http://127.0.0.1:$FLEET_PORT/api/state` | Where a pass reads which runners are busy, at no GitHub cost. GitHub is asked only for a repository the dashboard cannot answer for. Empty means always ask GitHub. |
+| `FLEET_CLEANUP_STATE_MAX_AGE_S` | `180` | A dashboard whose last tick is older than this is not trusted, and the pass asks GitHub. |
+| `FLEET_CLEANUP_GH_TIMEOUT_S` | `30` | How long `cleanup.sh` waits for each repository's busy runners when it asks GitHub (eight are asked at a time). One that does not answer counts as failed: the admission slots decide. |
 | `FLEET_CLEANUP_PRESSURE_GB` | `FLEET_ADMIT_MIN_FREE_DISK_GB` + 20 | Below this much usable disk, `--auto` acts on every tick and takes the pressure steps too. |
 | `FLEET_CLEANUP_GIT_MAX_GB` | `2` | Remove an idle runner's checkout, so the next job clones it fresh, when its `.git` is over this many GB and in more than `FLEET_CLEANUP_GIT_MAX_PACKS` packs. `0` turns it off. |
 | `FLEET_CLEANUP_GIT_MAX_PACKS` | `300` | The other half of that rule. Both limits must be passed, so a repository that is simply big is left alone. |
