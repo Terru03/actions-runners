@@ -320,9 +320,31 @@ describe('GitHub.get rate limiting', () => {
     gh.windows.seen(head(4000, Number(reset)), { now });
     gh.windows.seen(head(3990, Number(reset)), { now });
     assert.deepEqual(gh.windows.report(now).map((w) => [w.spent, w.others]), [[2, 1008]]);
-    for (const at of [61_000, 62_000]) gh.windows.seen(head(4999, Number(reset) + 3600), { now: now + at });
+    for (const at of [80_000, 81_000]) gh.windows.seen(head(4999, Number(reset) + 3600), { now: now + at });
     assert.equal(logs.length, 1);
     assert.match(logs[0], /1010 of 5000 used: 2 by this daemon, 1008 by the rest of the login/);
+  });
+
+  test('answers still carrying a window that just reset count in it, and it closes once', () => {
+    const logs = [];
+    const gh = new GitHub({ log: (m) => logs.push(m) });
+    const at = Number(reset) * 1000;
+    const head = (remaining, r) => new Headers({ 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': String(remaining), 'x-ratelimit-reset': String(r) });
+    const [old, next] = [Number(reset), Number(reset) + 3600];
+    gh.windows.seen(head(2000, old), { now: at - 1000 });
+    // The first second after a reset: both windows answer in turn.
+    for (let i = 1; i <= 40; i++) {
+      gh.windows.seen(head(2000 - i, old), { now: at + i * 20 });
+      gh.windows.seen(head(5000 - i, next), { now: at + i * 20 });
+    }
+    assert.deepEqual(logs, [], 'not closed while late answers still arrive');
+    assert.deepEqual(gh.windows.report(at + 900).map((w) => [w.resetAt, w.spent]), [[next * 1000, 40]], 'the old one no longer paces anything');
+    // One very late answer after it closed does not open it again.
+    gh.windows.seen(head(4900, next), { now: at + 20_000 });
+    assert.equal(gh.windows.seen(head(1960, old), { now: at + 21_000 }).remaining, 1960);
+    gh.windows.seen(head(4899, next), { now: at + 22_000 });
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /3040 of 5000 used: 41 by this daemon, 2999 by the rest of the login/);
   });
 
   test('answers out of order never give back what was spent', () => {

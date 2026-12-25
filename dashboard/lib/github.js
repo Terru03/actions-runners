@@ -195,6 +195,10 @@ const RATE_WINDOW_MS = 3_600_000;
 // One window's reset time can differ by a second between answers (2026-12-25:
 // 1798180521 and 1798180522 for the same one).
 const SAME_RESET_MS = 5_000;
+// Answers to calls sent just before a reset still carry the old window for a
+// second or so. It stays open this long for them, so they are counted in it
+// instead of opening it again (2026-12-25: one reset logged 90 closing lines).
+const LATE_ANSWER_MS = 15_000;
 
 // What everything else on the login spent in a window: GitHub's own count less
 // this daemon's. Never below 0: a call can be counted here before it is there.
@@ -235,11 +239,16 @@ export class RateWindows {
     const limit = Number(headers.get('x-ratelimit-limit'));
     const resetAt = Number(headers.get('x-ratelimit-reset')) * 1000;
     if (!Number.isFinite(remaining) || !(resetAt > 0)) return null;
-    const closed = this.list.filter((x) => x.resetAt <= now);
-    this.list = this.live(now);
+    const over = (x) => x.resetAt + LATE_ANSWER_MS <= now;
+    const closed = this.list.filter(over);
+    this.list = this.list.filter((x) => !over(x));
     for (const c of closed) this.onClose?.(c);
     let w = this.list.find((x) => Math.abs(x.resetAt - resetAt) <= SAME_RESET_MS);
-    if (!w) this.list.push(w = { resetAt, limit, remaining, spent: 0 });
+    if (!w) {
+      w = { resetAt, limit, remaining, spent: 0 };
+      // Later than that, the answer still gets its window, but the list does not.
+      if (!over(w)) this.list.push(w);
+    }
     // Answers to parallel calls arrive out of order, and what is left of one
     // window only ever goes down.
     w.remaining = Math.min(w.remaining, remaining);

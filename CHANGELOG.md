@@ -18,7 +18,7 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
   `FLEET_GITHUB_SHARE` never slowed anything; `remaining` was whichever allowance
   answered last. Each is now counted and paced on its own and the tightest one
   decides. The count survives a restart, and backfill waits while the daemon is
-  behind its share.
+  behind its share. Each window that ends is logged once, with who spent it.
 - **Refreshing the workflow files no longer costs 876 calls an hour.** Every
   workflow was asked for on every branch, and a branch without it answers 404,
   which is never free. Each branch's folder is listed once instead, a free 304
