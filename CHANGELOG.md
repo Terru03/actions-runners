@@ -8,6 +8,32 @@ version numbers (`v0.1.0`, `v0.1.1`, etc.).
 
 ## [Unreleased]
 
+### Fixed
+
+- **The daemon keeps to its share of GitHub's allowance again.** GitHub gives one
+  login two allowances of 5,000 calls an hour, each with its own reset: Actions
+  calls, check runs and statuses use one, pulls, labels and the repository list
+  the other. The daemon kept one count and started it over whenever the reset
+  changed, which is every few seconds, so it read 1 after 220 calls and
+  `FLEET_GITHUB_SHARE` never slowed anything; `remaining` was whichever allowance
+  answered last. Each is now counted and paced on its own and the tightest one
+  decides. The count survives a restart, and backfill waits while the daemon is
+  behind its share.
+- **Refreshing the workflow files no longer costs 876 calls an hour.** Every
+  workflow was asked for on every branch, and a branch without it answers 404,
+  which is never free. Each branch's folder is listed once instead, a free 304
+  while nothing changed, and only a file whose content changed is downloaded.
+- **Running the dashboard tests spends nothing of the login's allowance.** The route
+  tests start a real daemon, which used the developer's own `gh` login and read
+  the whole account from an empty cache: about 700 calls a run. It now gets no
+  login, as in CI, and a daemon that misses its start deadline is stopped.
+
+### Added
+
+- **Who spends the GitHub allowance.** `collector.apiWindows` in `/api/state` splits
+  each allowance into this daemon's calls and the rest of the login's, and the
+  daemon's log gets a line with both when a window ends.
+
 ### Changed
 
 - **`cleanup.sh` asks GitHub for busy runners eight repositories at a time, 30 s

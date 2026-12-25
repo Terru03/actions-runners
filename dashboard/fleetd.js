@@ -15,8 +15,8 @@ import { randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 
 import { openDb, setMeta, getMeta, UPSERT_JOB, UPSERT_REPO } from './lib/db.js';
-import { reposToPrune, repoIsGone } from './lib/workflow-cache.js';
-import { GitHub, isActiveRunStatus, newerRun, budgetCadenceMs } from './lib/github.js';
+import { reposToPrune, repoIsGone, workflowFilesFor } from './lib/workflow-cache.js';
+import { GitHub, isActiveRunStatus, newerRun } from './lib/github.js';
 import {
   discoverRunnerDirs,
   launchdJobs,
@@ -153,7 +153,7 @@ const CONFIG = {
   idleMs: Number(process.env.FLEET_IDLE_MS ?? 45000),
   // The share of the login's hourly GitHub allowance this daemon keeps to. The
   // allowance is shared with every session, agent and hook on the login; past its
-  // share the fast loop slows (lib/github.js budgetCadenceMs). 0 or 1 turns it off.
+  // share the fast loop slows (lib/github.js cadenceMs). 0 or 1 turns it off.
   githubShare: Number(process.env.FLEET_GITHUB_SHARE ?? 0.5),
   slowMs: Number(process.env.FLEET_SLOW_MS ?? 15 * 60 * 1000),
   backfillMs: Number(process.env.FLEET_BACKFILL_MS ?? 10 * 60 * 1000),
@@ -320,13 +320,13 @@ try {
 // doing so. `sync` is for SIGTERM, where nothing is waiting any more.
 async function saveGithubCache({ sync = false } = {}) {
   try {
-    const { version, savedAt, entries } = gh.exportCache();
+    const { version, savedAt, windows, entries } = gh.exportCache();
     const parts = [];
     for (let i = 0; i < entries.length; i++) {
       parts.push(JSON.stringify(entries[i]));
       if (!sync && i % 200 === 199) await yieldToRequests();
     }
-    const text = `{"version":${JSON.stringify(version)},"savedAt":${JSON.stringify(savedAt)},"entries":[${parts.join(',')}]}`;
+    const text = `{"version":${JSON.stringify(version)},"savedAt":${JSON.stringify(savedAt)},"windows":${JSON.stringify(windows)},"entries":[${parts.join(',')}]}`;
     mkdirSync(CONFIG.stateDir, { recursive: true });
     const tmp = `${GH_CACHE_FILE}.tmp-${process.pid}`;
     if (sync) writeFileSync(tmp, text);
@@ -952,6 +952,9 @@ const stmt = {
       fetched_at=excluded.fetched_at, is_default=excluded.is_default`),
   deleteWorkflowFile: db.prepare(
     'DELETE FROM workflow_files WHERE repo = ? AND path = ? AND ref = ?'
+  ),
+  workflowFilesOf: db.prepare(
+    'SELECT path, ref, sha, content FROM workflow_files WHERE repo = ?'
   ),
   workflowFiles: db.prepare(
     'SELECT repo, path, ref, name, content, is_default FROM workflow_files'
@@ -2739,6 +2742,9 @@ async function fastTick(progress = null) {
       transientRetries: gh.transientRetries,
       apiUsage: gh.usage,
       apiWindow: { ...gh.window, share: CONFIG.githubShare, limit: gh.rate.limit },
+      // GitHub keeps more than one allowance per login (lib/github.js
+      // RateWindows); apiWindow above is the tightest of these.
+      apiWindows: gh.windows.report(),
       fastMs: currentCadence(active, runners),
       tokenSource: gh.tokenSource ?? null,
       backfill: { ...backfill.progress },
@@ -3252,8 +3258,7 @@ function holdLocalDrains(runners, now) {
 // building" with no API call at all.
 function currentCadence(active, runners) {
   const busy = active.length > 0 || runners.some((r) => r.workingLocally || r.ghBusy);
-  const own = { ownSpent: gh.window.resetAt === gh.rate.resetAt ? gh.window.spent : 0, share: CONFIG.githubShare };
-  return Math.max(busy ? CONFIG.fastMs : CONFIG.idleMs, budgetCadenceMs({ ...gh.rate, ...own }));
+  return Math.max(busy ? CONFIG.fastMs : CONFIG.idleMs, gh.cadenceMs({ share: CONFIG.githubShare }));
 }
 
 // Records what an autoscaler WOULD do for each queued repo — purely for
@@ -3426,10 +3431,12 @@ async function slowTickSteps() {
     warn('forecast scoring:', err.message);
   }
 
-  // Workflow YAML for the lint screen. Every request is ETag'd, so a refresh
-  // with nothing changed costs no rate limit at all.
+  // Workflow YAML for the lint screen. One listing per branch, ETag'd, and a
+  // download only for a file whose sha changed (lib/workflow-cache.js), so a
+  // refresh with nothing changed costs almost no rate limit.
   slowStage = 'workflow files';
   try {
+    let held = 0;
     let fetched = 0;
     let dropped = 0;
     // Repos to reconcile: those the roster says have workflows, UNION those we
@@ -3487,23 +3494,22 @@ async function slowTickSteps() {
       }
       const defaultBranch = stmt.defaultBranchOf.get(repo)?.default_branch ?? null;
       const refs = activeRefsFor(repo, defaultBranch);
-      const seen = new Set();
-      for (const wf of list) {
-        if (!wf.path?.startsWith('.github/workflows/')) continue;
-        for (const ref of refs) {
-          try {
-            // A 404 here is the ordinary case, not an error: the workflow list is
-            // the repo's union of workflows and a given file need not exist on
-            // every branch. Nothing is stored, so it simply is not linted there.
-            const file = await gh.fileContent(repo, wf.path, ref === '__default__' ? null : ref);
-            if (!file) continue;
-            stmt.upsertWorkflowFile.run(repo, wf.path, ref, wf.name ?? null, file.sha,
-              file.content, Date.now(), b(ref === defaultBranch || ref === '__default__'));
-            seen.add(JSON.stringify([wf.path, ref]));
-            fetched++;
-          } catch { /* deleted between the list and the fetch, or absent on this ref */ }
-        }
+      const refArg = (ref) => (ref === '__default__' ? null : ref);
+      const { files, keep, downloaded } = await workflowFilesFor({
+        list,
+        refs,
+        held: stmt.workflowFilesOf.all(repo),
+        listDir: (ref) => gh.directory(repo, '.github/workflows', refArg(ref)),
+        fetchFile: (path, ref) => gh.fileContent(repo, path, refArg(ref)),
+      });
+      const seen = new Set(keep.map((r) => JSON.stringify([r.path, r.ref])));
+      for (const f of files) {
+        stmt.upsertWorkflowFile.run(repo, f.path, f.ref, f.name, f.sha, f.content, Date.now(),
+          b(f.ref === defaultBranch || f.ref === '__default__'));
+        seen.add(JSON.stringify([f.path, f.ref]));
       }
+      held += files.length + keep.length;
+      fetched += downloaded;
       // Drop rows for (path, ref) pairs that no longer exist — a deleted
       // workflow, or a branch that has stopped being pushed to and is no longer
       // in the active set. Otherwise the lint keeps reporting a file nobody can
@@ -3515,7 +3521,7 @@ async function slowTickSteps() {
         }
       }
     }
-    log(`workflow cache: ${fetched} files refreshed, ${dropped} dropped`);
+    log(`workflow cache: ${held} files, ${fetched} downloaded, ${dropped} dropped`);
   } catch (err) {
     warn('workflow cache:', err.message);
   }
@@ -5106,7 +5112,10 @@ async function main() {
   const scheduleBackfill = () => {
     setTimeout(async () => {
       try {
-        if (ha.isLeader && backfill.hasWork()) {
+        // History can wait: behind its share of the allowance the daemon keeps
+        // what is left for the live view.
+        const behind = gh.cadenceMs({ share: CONFIG.githubShare }) >= 60_000;
+        if (ha.isLeader && !behind && backfill.hasWork()) {
           await backfill.pass(reposToPoll(), {
             persistRun, persistJob,
             maxCalls: CONFIG.backfillCalls,

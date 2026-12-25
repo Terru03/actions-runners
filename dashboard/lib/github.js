@@ -146,7 +146,7 @@ export function rateLimitBackoffUntil({ now, retryAfterS, remaining, resetAt, st
 // twice in a day. Giving way at half the allowance left came too late: by then the
 // sessions and agents on the login had nothing. So it also keeps to its own
 // share (`share` of `limit`, FLEET_GITHUB_SHARE): `ownSpent` is what this daemon
-// spent in the current window (GitHub.window), paced the same way.
+// spent in the window (GitHub.windows), paced the same way, window by window.
 export function budgetCadenceMs({ remaining, limit, resetAt, now = Date.now(), ownSpent, share } = {}) {
   if (remaining == null || !limit || !resetAt || resetAt <= now) return 0;
   const windowLeft = Math.min(1, (resetAt - now) / 3_600_000);
@@ -191,6 +191,90 @@ export function endpointClass(path) {
 // pressure, its garbage collector alone 7.6 s of every busy five minutes.
 export const ETAG_CACHE_MAX = 3000;
 
+const RATE_WINDOW_MS = 3_600_000;
+// One window's reset time can differ by a second between answers (2026-12-25:
+// 1798180521 and 1798180522 for the same one).
+const SAME_RESET_MS = 5_000;
+
+// What everything else on the login spent in a window: GitHub's own count less
+// this daemon's. Never below 0: a call can be counted here before it is there.
+const othersSpent = (w) => Math.max(0, w.limit - w.remaining - w.spent);
+
+/** One line for the log when a window ends, so who spent it can be read back later. */
+export function windowSummary(w) {
+  return `github: window to ${new Date(w.resetAt).toISOString()} closed, ${w.limit - w.remaining} of ${w.limit} used: `
+    + `${w.spent} by this daemon, ${othersSpent(w)} by the rest of the login`;
+}
+
+/**
+ * The rate windows GitHub's answers belong to, each with what is left of it and
+ * what this process spent in it.
+ *
+ * There is more than one at a time. On 2026-12-25 the same login had two 5,000
+ * allowances under the one resource name `core`, each with its own reset: the
+ * Actions calls, check runs and commit statuses in one, and pulls, labels, the
+ * roster and `rate_limit` itself in the other. That is how `gh api rate_limit`
+ * could say 3,656 left while an Actions call got a 403 with 0 left. Keeping one
+ * window and starting it over whenever the reset changed lost the count every
+ * few seconds (it read 1 after 220 calls), so this daemon never paced itself to
+ * its share, and `remaining` was whichever allowance had answered last. Which
+ * call counts against which is GitHub's business and is not fixed by path, so it
+ * is read from each answer and nothing here assumes it.
+ */
+export class RateWindows {
+  /** @param {{ onClose?: (w: object) => void }} [opts] told each window once it has reset */
+  constructor({ onClose = null } = {}) {
+    this.list = [];
+    this.onClose = onClose;
+  }
+
+  /** One answer's headers. Returns its window, or null for an answer without any. */
+  seen(headers, { free = false, now = Date.now() } = {}) {
+    if (headers.get('x-ratelimit-remaining') == null) return null;
+    const remaining = Number(headers.get('x-ratelimit-remaining'));
+    const limit = Number(headers.get('x-ratelimit-limit'));
+    const resetAt = Number(headers.get('x-ratelimit-reset')) * 1000;
+    if (!Number.isFinite(remaining) || !(resetAt > 0)) return null;
+    const closed = this.list.filter((x) => x.resetAt <= now);
+    this.list = this.live(now);
+    for (const c of closed) this.onClose?.(c);
+    let w = this.list.find((x) => Math.abs(x.resetAt - resetAt) <= SAME_RESET_MS);
+    if (!w) this.list.push(w = { resetAt, limit, remaining, spent: 0 });
+    // Answers to parallel calls arrive out of order, and what is left of one
+    // window only ever goes down.
+    w.remaining = Math.min(w.remaining, remaining);
+    w.limit = limit;
+    if (!free) w.spent++;
+    return w;
+  }
+
+  /** The windows that have not reset yet. */
+  live(now = Date.now()) {
+    return this.list.filter((w) => w.resetAt > now);
+  }
+
+  /** The live windows as /api/state shows them: `others` is what the rest of the login spent. */
+  report(now = Date.now()) {
+    return this.live(now).map((w) => ({ ...w, others: othersSpent(w) }));
+  }
+
+  /** The window with least left, the one a careful caller goes by; null when none is known. */
+  tightest(now = Date.now()) {
+    return this.live(now).reduce((a, b) => (a && a.remaining <= b.remaining ? a : b), null);
+  }
+
+  /** Windows kept from before a restart, so a restart does not forget the spend. */
+  restore(kept, now = Date.now()) {
+    if (!Array.isArray(kept)) return;
+    for (const k of kept) {
+      const ok = ['resetAt', 'limit', 'remaining', 'spent'].every((f) => Number.isFinite(k?.[f]));
+      if (!ok || k.resetAt <= now || k.resetAt > now + RATE_WINDOW_MS + SAME_RESET_MS) continue;
+      if (this.list.some((w) => Math.abs(w.resetAt - k.resetAt) <= SAME_RESET_MS)) continue;
+      this.list.push({ resetAt: k.resetAt, limit: k.limit, remaining: k.remaining, spent: k.spent });
+    }
+  }
+}
+
 export class GitHub {
   constructor({ log, cacheMax = ETAG_CACHE_MAX }) {
     this.token = null;
@@ -200,7 +284,6 @@ export class GitHub {
     // end, and the front is evicted past cacheMax.
     this.etags = new Map();
     this.cache = new Map();
-    this.rate = { remaining: null, limit: null, resetAt: null };
     this.backoffUntil = 0;
     this.rateStrikes = 0;
     // Counter only. There is deliberately no shared `lastError` field: the fast
@@ -211,16 +294,27 @@ export class GitHub {
     // By hour of the clock, so "what did this daemon spend" needs no log. A 304
     // costs nothing, which is why it is counted apart from what does.
     this.usage = { hour: null, previous: null };
-    // Counted calls in GitHub's current rate window (x-ratelimit-reset), which is
-    // not the clock hour: what budgetCadenceMs paces this daemon's own share by.
-    this.window = { resetAt: null, spent: 0 };
+    // Counted calls in each of GitHub's rate windows (x-ratelimit-reset), which
+    // are not the clock hour: what cadenceMs paces this daemon's own share by.
+    this.windows = new RateWindows({ onClose: (w) => this.log?.(windowSummary(w)) });
   }
 
-  countWindow(status) {
-    const resetAt = this.rate.resetAt;
-    if (!resetAt) return;
-    if (this.window.resetAt !== resetAt) this.window = { resetAt, spent: 0 };
-    if (status !== 304) this.window.spent++;
+  // The allowance to go by before spending more: the tightest of the live windows.
+  get rate() {
+    const { remaining = null, limit = null, resetAt = null } = this.windows.tightest() ?? {};
+    return { remaining, limit, resetAt };
+  }
+
+  // The same window with this daemon's own spend, for /api/state.
+  get window() {
+    const { resetAt = null, spent = 0 } = this.windows.tightest() ?? {};
+    return { resetAt, spent };
+  }
+
+  /** How long the fast loop should wait: the slowest answer any live window gives. */
+  cadenceMs({ share, now = Date.now() } = {}) {
+    return Math.max(0, ...this.windows.live(now).map((w) =>
+      budgetCadenceMs({ ...w, now, ownSpent: w.spent, share })));
   }
 
   count(path, status) {
@@ -264,11 +358,12 @@ export class GitHub {
     for (const [url, etag] of this.etags) {
       if (this.cache.has(url)) entries.push([url, etag, this.cache.get(url)]);
     }
-    return { version: 1, savedAt: Date.now(), entries };
+    return { version: 1, savedAt: Date.now(), windows: this.windows.live().map((w) => ({ ...w })), entries };
   }
 
   importCache(saved) {
     if (saved?.version !== 1 || !Array.isArray(saved.entries)) return 0;
+    this.windows.restore(saved.windows);
     // The file is in use order, oldest first, so only its newest cacheMax are
     // read: a file from before the bound (forge's held 32,363) shrinks to
     // that on the next save.
@@ -362,15 +457,9 @@ export class GitHub {
       }
 
       this.count(path, res.status);
-      const remaining = res.headers.get('x-ratelimit-remaining');
-      if (remaining !== null) {
-        this.rate = {
-          remaining: Number(remaining),
-          limit: Number(res.headers.get('x-ratelimit-limit')),
-          resetAt: Number(res.headers.get('x-ratelimit-reset')) * 1000,
-        };
-        this.countWindow(res.status);
-      }
+      // This answer's own window. Not `this.rate`: by the time a refused call's
+      // body is read, another answer may have changed that.
+      const window = this.windows.seen(res.headers, { free: res.status === 304 });
 
       if (res.status === 304) {
         this.rateStrikes = 0;
@@ -388,7 +477,7 @@ export class GitHub {
       if (res.status === 429 || res.status === 403) {
         const body = await res.text().catch(() => '');
         const retryAfterS = Number(res.headers.get('retry-after'));
-        const limited = res.status === 429 || this.rate.remaining === 0
+        const limited = res.status === 429 || window?.remaining === 0
           || Number.isFinite(retryAfterS) && retryAfterS > 0
           || /secondary rate limit/i.test(body);
         if (!limited) {
@@ -397,12 +486,12 @@ export class GitHub {
         this.backoffUntil = rateLimitBackoffUntil({
           now: Date.now(),
           retryAfterS,
-          remaining: this.rate.remaining,
-          resetAt: this.rate.resetAt ?? 0,
+          remaining: window?.remaining,
+          resetAt: window?.resetAt ?? 0,
           strikes: this.rateStrikes,
         });
-        if (this.rate.remaining !== 0) this.rateStrikes++;
-        const message = `${path}: ${res.status} rate limited (${this.rate.remaining ?? '?'} of ${this.rate.limit ?? '?'} left); backing off until ${new Date(this.backoffUntil).toISOString()} ${body.slice(0, 120)}`;
+        if (window?.remaining !== 0) this.rateStrikes++;
+        const message = `${path}: ${res.status} rate limited (${window?.remaining ?? '?'} of ${window?.limit ?? '?'} left); backing off until ${new Date(this.backoffUntil).toISOString()} ${body.slice(0, 120)}`;
         this.log?.(`WARN github: ${message}`);
         throw Object.assign(new Error(message), { status: res.status, rateLimited: true, resetAt: this.backoffUntil });
       }
@@ -450,6 +539,7 @@ export class GitHub {
       signal: AbortSignal.timeout(20000),
     });
     this.count(path, res.status);
+    this.windows.seen(res.headers);
     const text = await res.text().catch(() => '');
     if (!res.ok) {
       const err = new Error(`${res.status} ${text.slice(0, 300)}`);
@@ -594,6 +684,15 @@ export class GitHub {
     const { data } = await this.get(`repos/${repo}/contents/${path}${q}`);
     if (!data?.content) return null;
     return { sha: data.sha, content: Buffer.from(data.content, 'base64').toString('utf8') };
+  }
+
+  // The files (not subfolders) in one folder on one ref, with their blob shas. One call however
+  // many files there are, and a free 304 while none of them changed.
+  async directory(repo, path, ref = null) {
+    const q = ref ? `?ref=${encodeURIComponent(ref)}` : '';
+    const { data } = await this.get(`repos/${repo}/contents/${path}${q}`);
+    if (!Array.isArray(data)) return [];
+    return data.filter((e) => e?.type !== 'dir').map((e) => ({ path: e.path, sha: e.sha }));
   }
 
   // Failure-level annotation messages for one job — the only place GitHub

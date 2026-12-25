@@ -257,10 +257,9 @@ describe('GitHub.get rate limiting', () => {
     assert.equal(gh.backoffUntil, 0);
   });
 
-  test('counts its spend in GitHub\'s window: a 304 is free, a new reset starts over', async () => {
+  test('counts its spend in GitHub\'s window: a 304 is free, an expired window is dropped', async () => {
     const gh = new GitHub({ log: () => {} });
     gh.token = 't';
-    const next = String(Number(reset) + 3600);
     await withFetch([
       respond(200, { 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': reset, etag: '"a"' }, '{"n":1}'),
       new Response(null, { status: 304, headers: { 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': reset } }),
@@ -271,10 +270,67 @@ describe('GitHub.get rate limiting', () => {
       await gh.get('repos/a/b/actions/runners', { attempts: 1 });
     });
     assert.deepEqual(gh.window, { resetAt: Number(reset) * 1000, spent: 2 });
-    await withFetch([respond(200, { 'x-ratelimit-remaining': '4999', 'x-ratelimit-reset': next }, '{}')], async () => {
-      await gh.get('repos/a/b/actions/runners', { attempts: 1, etag: false });
+    assert.deepEqual(gh.windows.live(Number(reset) * 1000), []);
+  });
+
+  // Forge, 2026-12-25: Actions calls answered with one reset, pulls and labels
+  // with another, in turn. The count read 1 with 220 calls spent.
+  test('answers from two allowances in turn erase neither count, and the tighter one leads', async () => {
+    const gh = new GitHub({ log: () => {} });
+    gh.token = 't';
+    const other = String(Number(reset) - 600);
+    const jitter = String(Number(other) + 1);
+    const answers = [];
+    for (let i = 0; i < 4; i++) {
+      answers.push(respond(200, { 'x-ratelimit-remaining': String(900 - i), 'x-ratelimit-reset': reset }, '{}'));
+      answers.push(respond(200, { 'x-ratelimit-remaining': String(3500 - i), 'x-ratelimit-reset': i % 2 ? jitter : other }, '{}'));
+    }
+    await withFetch(answers, async () => {
+      for (let i = 0; i < 4; i++) {
+        await gh.get('repos/a/b/actions/runners', { attempts: 1, etag: false });
+        await gh.get('repos/a/b/pulls/1', { attempts: 1, etag: false });
+      }
     });
-    assert.deepEqual(gh.window, { resetAt: Number(next) * 1000, spent: 1 });
+    assert.deepEqual(gh.windows.live().map((w) => [w.resetAt, w.remaining, w.spent]), [
+      [Number(reset) * 1000, 897, 4],
+      [Number(other) * 1000, 3497, 4],
+    ]);
+    assert.equal(gh.usage.hour.spent, 8);
+    // The last answer said 3,497 left; an Actions call has 897.
+    assert.equal(gh.rate.remaining, 897);
+    assert.deepEqual(gh.window, { resetAt: Number(reset) * 1000, spent: 4 });
+  });
+
+  test('its own share slows the loop although another allowance answered last', () => {
+    const gh = new GitHub({ log: () => {} });
+    const now = Date.now();
+    const head = (remaining, resetInMin) => new Headers({ 'x-ratelimit-limit': '5000',
+      'x-ratelimit-remaining': String(remaining), 'x-ratelimit-reset': String(Math.round(now / 1000) + resetInMin * 60) });
+    for (let i = 0; i < 2500; i++) gh.windows.seen(head(4900 - i, 30), { now });
+    gh.windows.seen(head(4999, 50), { now });
+    assert.equal(gh.cadenceMs({ share: 0.5, now }), 120_000);
+    assert.equal(gh.cadenceMs({ share: 0.5, now: now + 31 * 60_000 }), 0);
+  });
+
+  test('a window that ends is logged once, split between this daemon and the rest of the login', () => {
+    const logs = [];
+    const gh = new GitHub({ log: (m) => logs.push(m) });
+    const now = Number(reset) * 1000 - 60_000;
+    const head = (remaining, at) => new Headers({ 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': String(remaining), 'x-ratelimit-reset': String(at) });
+    gh.windows.seen(head(4000, Number(reset)), { now });
+    gh.windows.seen(head(3990, Number(reset)), { now });
+    assert.deepEqual(gh.windows.report(now).map((w) => [w.spent, w.others]), [[2, 1008]]);
+    for (const at of [61_000, 62_000]) gh.windows.seen(head(4999, Number(reset) + 3600), { now: now + at });
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /1010 of 5000 used: 2 by this daemon, 1008 by the rest of the login/);
+  });
+
+  test('answers out of order never give back what was spent', () => {
+    const gh = new GitHub({ log: () => {} });
+    const head = (remaining) => new Headers({ 'x-ratelimit-limit': '5000', 'x-ratelimit-remaining': String(remaining), 'x-ratelimit-reset': reset });
+    gh.windows.seen(head(0));
+    gh.windows.seen(head(3));
+    assert.equal(gh.rate.remaining, 0);
   });
 
   test('a secondary-limit 403 backs off; a later success resets the strikes', async () => {
@@ -318,7 +374,8 @@ describe('GitHub ETag cache across a restart', () => {
       assert.equal(res.notModified, true);
       assert.deepEqual(res.data, { workflows: [1] });
       assert.deepEqual(seen, [null, '"w1"']);
-      assert.equal(after.window.spent, 0);
+      // The spend outlives the restart as well; the 304 added nothing to it.
+      assert.equal(after.window.spent, 1);
     } finally {
       globalThis.fetch = real;
     }
@@ -328,6 +385,8 @@ describe('GitHub ETag cache across a restart', () => {
     const gh = new GitHub({ log: () => {} });
     assert.equal(gh.importCache(null), 0);
     assert.equal(gh.importCache({ version: 2, entries: [] }), 0);
+    assert.equal(gh.importCache({ version: 1, entries: [], windows: [null, {}, { resetAt: 1, limit: 5000, remaining: 1, spent: 9 }] }), 0);
+    assert.deepEqual(gh.rate, { remaining: null, limit: null, resetAt: null });
     assert.equal(gh.importCache({ version: 1, entries: [['u', 5, {}], 'x'] }), 0);
     gh.etags.set('https://api.github.com/x', '"new"');
     gh.cache.set('https://api.github.com/x', { fresh: true });
