@@ -57,7 +57,7 @@ once a day otherwise:
   `ci-<runner> …` simulator is erased while shut down once it passes
   `FLEET_CLEANUP_SIM_MAX_GB` (3 GB, or 1 GB under pressure); no other simulator
   is touched. Under pressure, idle runners' Playwright browsers go too.
-- **Anything under a runner's `_work`** (its work tree, warm caches, leftover
+- **Anything under a runner's `_work`** (its checkout, warm caches, leftover
   self-update, Playwright browsers) is asked about again just before it goes,
   because the busy list is read once at the start of a pass that takes
   minutes. A runner is left alone if admission was holding its job when the
@@ -146,6 +146,12 @@ What it cleans:
   written in `FLEET_CLEANUP_RUNNER_CACHE_DAYS` (7); under disk pressure, all of
   them. Never a building runner's, never under the runner's own `_work/_*`,
   never a git checkout.
+- An idle runner's checkout (`_work/<repo>/<repo>`, nothing beside it) whose
+  `.git` is over `FLEET_CLEANUP_GIT_MAX_GB` (2) and in more than
+  `FLEET_CLEANUP_GIT_MAX_PACKS` (300) packs; the next job clones it fresh.
+  Every fetch into a partial clone adds packs and nothing joins them. Do not
+  run `git repack -a -d` or `git gc` there instead: in these shallow partial
+  clones a repack dropped commits, and `git fsck` reported nothing wrong.
 - The Spotlight marker `_work/.metadata_never_index` for any runner missing it
   (`register.sh` writes it for every new runner)
 - Playwright browser cache sizes (reported every run)

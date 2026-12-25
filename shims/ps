@@ -11,7 +11,8 @@
 # is. Measured on ultra 2026-10-22: 81,867 spawns over the last 400 jobs, a
 # 3-minute "Complete job" on a job whose steps took one minute, ~15 workers at
 # full CPU at once (host load ~240 on 30 cores) — and ZERO orphans killed. The
-# fleet's own hooks reap what jobs leave behind (simulators, Gradle, shm).
+# fleet's own hooks reap what jobs leave behind (simulators, Gradle, shm, and
+# since 2026-12-20 the detached processes this scan was for: hooks/proc-reap.sh).
 #
 # The scan cannot be turned off from a workflow: it is gated on a runner
 # variable (`process.clean`) GitHub never sends to self-hosted jobs. So this

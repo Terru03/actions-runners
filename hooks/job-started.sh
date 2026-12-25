@@ -47,6 +47,11 @@ ROOT="${FLEET_ROOT:-$(cd "$HERE/.." && pwd)}"
 # not already booted before CI began.
 [ -f "$HERE/simulator-control.sh" ] && FLEET_ROOT="$ROOT" bash "$HERE/simulator-control.sh" start
 
+# Stop what an earlier job on this runner left running in _work (a cancelled
+# Playwright run's web servers), when its completed hook never ran. Before the
+# shared memory sweep, which can then take a stopped cluster's segment.
+[ -f "$HERE/proc-reap.sh" ] && FLEET_ROOT="$ROOT" bash "$HERE/proc-reap.sh" started
+
 # Remove SysV shared memory left by Postgres clusters a cancelled job killed, so
 # this job's own cluster can get one. Independent of admission: a full table
 # fails Postgres suites whether or not anything here throttles them.

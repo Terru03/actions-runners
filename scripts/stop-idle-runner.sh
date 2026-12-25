@@ -14,7 +14,7 @@
 # take that job back: it waits ten minutes and fails it with "lost communication
 # with the server", which reads as a starved host. On 2026-12-12 ultra's disk
 # crossed its floor every few minutes, each crossing drained the host, and three
-# HomeLake jobs went red this way inside an hour (homelake-3 acknowledged a job
+# Northwind jobs went red this way inside an hour (northwind-3 acknowledged a job
 # at 15:45:53Z and was told to stop at 15:45:54Z).
 #
 # So the listener is frozen (SIGSTOP) before the question is asked. Frozen, it

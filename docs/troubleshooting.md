@@ -160,8 +160,15 @@ repos than expected.
 **Fix:**
 ```bash
 gh auth status   # confirm authenticated
-gh api rate_limit --jq '.rate | {limit, remaining, reset}'
+gh api -i "repos/<owner>/<repo>/actions/workflows?per_page=1" | grep -i x-ratelimit
+curl -s localhost:7878/api/state | jq '.collector | {apiWindows, apiUsage}'
+grep "github: window" dashboard/logs/fleetd.log | tail   # who spent the last ones
 ```
+
+Do not go by `gh api rate_limit`: GitHub keeps more than one allowance per login,
+and that endpoint reports the one pulls and labels use. It has said 3,656 left
+while every Actions call got a 403 with 0 left (2026-12-25). In `apiWindows`,
+`spent` is this daemon and `others` everything else on the login.
 
 The backfill throttles itself to leave rate limit headroom for the fast loop.
 If the fast loop is also hitting limits, check that `FLEET_REPOS` is not set

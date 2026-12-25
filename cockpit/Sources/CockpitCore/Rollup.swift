@@ -208,7 +208,7 @@ public enum Waiter {
         let repoMatch: (String) -> Bool = { $0 == t.repo || $0.hasSuffix("/" + t.repo) }
         // An account block stops a wait only on a repo GitHub is refusing. The
         // fleet's self-hosted runners and public repos go on through it
-        // (2026-10-24: hosted petcam-* jobs refused, while the kits' self-hosted
+        // (2026-10-24: hosted lucerne-* jobs refused, while the kits' self-hosted
         // PR runs were only queued on a busy host and the wait gave up on them).
         let short = t.repo.split(separator: "/").last.map { String($0).lowercased() } ?? t.repo.lowercased()
         let blocked = verdict.open.first(where: { $0.id == "account-blocked" && $0.blocking == true })

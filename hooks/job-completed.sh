@@ -153,6 +153,11 @@ trap 'work_trim_at_exit' EXIT
 # free for this runner's next job. FLEET_EMULATOR_CLEANUP=0 turns it off.
 [ -f "$HERE/emulator-control.sh" ] && FLEET_ROOT="$ROOT" bash "$HERE/emulator-control.sh" complete
 
+# Stop the detached processes this job left in its _work. GitHub's own orphan
+# scan is answered "not this job's" by shims/ps, so this is what does it.
+# FLEET_PROC_REAP=0 turns it off.
+[ -f "$HERE/proc-reap.sh" ] && FLEET_ROOT="$ROOT" bash "$HERE/proc-reap.sh" completed
+
 # Same sweep as the started hook. Running it here too means a host that goes
 # quiet after a cancelled Postgres job is not left near the 32-segment cap until
 # the next job happens to start.

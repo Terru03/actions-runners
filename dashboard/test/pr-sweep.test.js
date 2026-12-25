@@ -16,7 +16,7 @@ const MIN = 60_000;
 const HOUR = 60 * MIN;
 const NOW = Date.parse('2026-11-23T18:00:00Z');
 const iso = (ms) => new Date(ms).toISOString();
-const REPO = 'addisdev/homelake';
+const REPO = 'addisdev/northwind';
 
 let nextId = 1000;
 function run({ status = 'queued', event = 'pull_request', branch = 'feat/x', sha = `sha-${branch}`,
@@ -80,7 +80,7 @@ function sweepWith(gh, cfg = {}) {
   const records = [];
   const sweep = createPrSweep({
     gh,
-    config: () => ({ enabled: true, dryRun: false, repos: ['homelake'], ...cfg }),
+    config: () => ({ enabled: true, dryRun: false, repos: ['northwind'], ...cfg }),
     record: (item) => records.push(item),
     sleep: async () => {},
   });
@@ -89,9 +89,9 @@ function sweepWith(gh, cfg = {}) {
 
 describe('repoAllowed', () => {
   test('matches a bare name or owner/name, nothing when the list is empty', () => {
-    assert.equal(repoAllowed(REPO, ['homelake']), true);
-    assert.equal(repoAllowed(REPO, ['addisdev/homelake']), true);
-    assert.equal(repoAllowed(REPO, ['HomeLake']), true);
+    assert.equal(repoAllowed(REPO, ['northwind']), true);
+    assert.equal(repoAllowed(REPO, ['addisdev/northwind']), true);
+    assert.equal(repoAllowed(REPO, ['Northwind']), true);
     assert.equal(repoAllowed(REPO, ['agents']), false);
     assert.equal(repoAllowed(REPO, []), false);
     assert.equal(repoAllowed(REPO, undefined), false);
@@ -99,7 +99,7 @@ describe('repoAllowed', () => {
 });
 
 describe('sweepCandidates', () => {
-  const allow = ['homelake'];
+  const allow = ['northwind'];
   test('only queued pull_request runs in allowed repos past the minimum age', () => {
     const keep = run();
     const runs = [
@@ -109,7 +109,7 @@ describe('sweepCandidates', () => {
       { repo: REPO, run: run({ event: 'push' }) },
       { repo: REPO, run: run({ event: 'pull_request_target' }) },
       { repo: REPO, run: run({ createdAt: NOW - 2 * MIN }) },
-      { repo: 'addisdev/agents', run: run() },
+      { repo: 'addisdev/bots', run: run() },
     ];
     const got = sweepCandidates(runs, { allow, now: NOW });
     assert.deepEqual(got.map((c) => c.run.id), [keep.id]);
@@ -231,7 +231,7 @@ describe('createPrSweep', () => {
     }, sticky: [a.id, b.id] });
     const waits = [];
     const sweep = createPrSweep({
-      gh, config: () => ({ enabled: true, dryRun: false, repos: ['homelake'] }),
+      gh, config: () => ({ enabled: true, dryRun: false, repos: ['northwind'] }),
       sleep: async (t) => { waits.push(t); },
     });
     await sweep.maybeRun([a, b].map((r) => ({ repo: REPO, run: r })), NOW);

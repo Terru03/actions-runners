@@ -388,8 +388,8 @@ trigger (`gh_event`, recorded from 2026-12-01), that runner queue by the labels
 jobs asked for, and job-hours by trigger.
 
 The lane figures start once a runner has taken the job. A label too few runners
-carry queues before that, and only the runner queue shows it: HomeLake's
-`homelake` label (one runner per host) queued 291 hours for 70 hours run from
+carry queues before that, and only the runner queue shows it: Northwind's
+`northwind` label (one runner per host) queued 291 hours for 70 hours run from
 2026-12-02 to 12-06 while its lane waits looked small.
 
 ```console

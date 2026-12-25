@@ -30,19 +30,26 @@
 # (register.sh writes it from FLEET_RUNNER_DEVELOPER_DIR), and carries that
 # Xcode's label. The label is then true for every job on that runner, whether
 # or not the job selects an Xcode itself; the kit's xcode-26-6 job
-# (sdk/swift/Tests/xcode26.sh) keeps a DEVELOPER_DIR that is already set. There
-# is no separate "installed but not selected" label: a label a job can only
-# make true by selecting the Xcode itself is a label that lies to every other
-# job on that runner.
+# (sdk/swift/Tests/xcode26.sh) keeps a DEVELOPER_DIR that is already set.
+#
+# INSTALLED, NOT SELECTED. On a runner without its own DEVELOPER_DIR, a label
+# with a minor version also holds when that Xcode is installed beside the
+# selected one (/Applications/Xcode*.app): `xcode-26.6` then says "26.6 is
+# here", for a job that selects it itself and fails if it cannot. The kit's
+# runners on forge and ultra work so since 2026-12-18: they serve its ordinary
+# 27.2 jobs and the one xcode-26-6 job. A bare `xcode-26` still has to be the
+# selected Xcode. That is the label jobs take to mean "what I build with", and
+# the one that was wrong on 2026-11-19.
 #
 # FACTS (for the fleet's daily re-check). One line per fact, tab-separated:
 #   selected <developer-dir> <version>         (version empty: no Xcode answers)
+#   installed <developer-dir> <version>        (each /Applications/Xcode*.app)
 #   runner   <dir-name> <developer-dir> <version>   (only runners whose .env sets DEVELOPER_DIR)
 # The agent and fleetd read this once a day and compare it with the labels
 # GitHub lists for each runner (dashboard/lib/xcode-label.js).
 #
 # XCODE_LABEL_XCODEBUILD and XCODE_LABEL_XCODE_SELECT name stand-ins for
-# xcodebuild and xcode-select (tests).
+# xcodebuild and xcode-select, XCODE_LABEL_APPS_DIR one for /Applications (tests).
 
 XCODE_LABEL_RE='^[Xx][Cc][Oo][Dd][Ee]-([0-9]+)(\.([0-9]+))?$'
 
@@ -65,6 +72,29 @@ xcode_label_version() {
 # The selected developer directory, for messages and facts.
 xcode_label_selected_dir() {
   env -u DEVELOPER_DIR "${XCODE_LABEL_XCODE_SELECT:-xcode-select}" -p 2>/dev/null || true
+}
+
+# "<developer-dir><tab><version>" for each Xcode in /Applications, from its
+# Info.plist: xcodebuild takes seconds per Xcode, and this runs per label check.
+xcode_label_installed() {
+  local app v
+  for app in "${XCODE_LABEL_APPS_DIR:-/Applications}"/Xcode*.app; do
+    [ -d "$app/Contents/Developer" ] || continue
+    v="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$app/Contents/Info.plist" 2>/dev/null)" || continue
+    [ -n "$v" ] && printf '%s\t%s\n' "$app/Contents/Developer" "$v"
+  done
+  return 0
+}
+
+# Does LABEL pin a minor version that one of these installed Xcodes has?
+# $2 is xcode_label_installed's output.
+xcode_label_is_installed() {
+  local dir v
+  [[ "$1" =~ $XCODE_LABEL_RE ]] && [ -n "${BASH_REMATCH[3]}" ] || return 1
+  while IFS=$'\t' read -r dir v; do
+    [ -n "$v" ] && xcode_label_matches "$1" "$v" && return 0
+  done <<< "$2"
+  return 1
 }
 
 # DEVELOPER_DIR from a runner directory's .env, or nothing.
@@ -99,10 +129,13 @@ xcode_label_matches() {
 
 # Check a label list (any mix of separate words and comma-separated lists)
 # against VERSION. Prints one line per mismatching label; returns 1 if any.
+# Installed Xcodes count only when WHERE is the selected one: a runner with
+# another DEVELOPER_DIR hands every job that one.
 #   xcode_label_check "27.2" "/Applications/Xcode.app/Contents/Developer" ci,xcode-26
 xcode_label_check() {
-  local version="$1" where="$2" bad=0 label arg
+  local version="$1" where="$2" bad=0 label arg installed=""
   shift 2
+  [ -n "$version" ] && [ "$where" = "$(xcode_label_selected_dir)" ] && installed="$(xcode_label_installed)"
   for arg in "$@"; do
     local IFS=','
     for label in $arg; do
@@ -113,6 +146,7 @@ xcode_label_check() {
       case $? in
         0|2) ;;
         *)
+          xcode_label_is_installed "$label" "$installed" && continue
           bad=1
           if [ -n "$version" ]; then
             printf '%s names an Xcode jobs here do not get: Xcode %s is at %s\n' "$label" "$version" "${where:-the selected developer directory}"
@@ -150,6 +184,7 @@ _xcode_label_main() {
       root="${root:-${FLEET_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}}"
       v="$(xcode_label_version "")" || v=""
       printf 'selected\t%s\t%s\n' "$(xcode_label_selected_dir)" "$v"
+      xcode_label_installed | sed "s/^/installed$(printf '\t')/"
       local d rd
       for d in "$root"/*/; do
         [ -f "$d/.runner" ] || continue

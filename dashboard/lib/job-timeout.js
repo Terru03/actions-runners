@@ -120,7 +120,7 @@ export function createJobTimeouts({ files, parseYaml, now = () => Date.now(), tt
     /**
      * Seconds, or null when no default-branch workflow gives this job a
      * timeout. With the workflow the job ran under (GITHUB_WORKFLOW_REF), that
-     * workflow's own answer, so two workflows' jobs of one id (homelake's iOS
+     * workflow's own answer, so two workflows' jobs of one id (northwind's iOS
      * and Android `agent-shots`, 60 and 30 min) are told apart; without it, or
      * when that file has no such job, the shortest of the repo's.
      */

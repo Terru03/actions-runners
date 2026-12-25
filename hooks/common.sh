@@ -1191,7 +1191,7 @@ admit_budget_init() {
 # A slot keeps its mark for the whole run, and once the jobs it went in beside
 # have finished it is inside the limit. Counting the marks alone held agents'
 # two `python` jobs on forge 2026-12-12 (run 48988873973) 200 s past their
-# budget: homelake's web, let in on its budget at 17:20, was still counted at
+# budget: northwind's web, let in on its budget at 17:20, was still counted at
 # 18:27 with the heavy lane one job over its limit, not two, and
 # timeout-minutes ended both jobs seconds after they went in.
 admit_budget_over_count() {
@@ -1300,7 +1300,7 @@ admit_class_from_daemon() {
 #      FLEET_ADMIT_LIGHT_PATTERNS entries;
 #   4. the dashboard's history.
 # Step 2 exists because the heavy list is wildcards by job id (`*:test`) and
-# the light list pins measured-short jobs by name (`waiting-board:test`, a
+# the light list pins measured-short jobs by name (`notice-board:test`, a
 # 30-second suite): with heavy first, a pin on any job a wildcard also matched
 # did nothing (CI speed plan S1, 2026-12-01). Two exact entries for the same
 # job keep the old order, heavy first. Anything it cannot place is heavy,

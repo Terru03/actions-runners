@@ -291,7 +291,7 @@ echo
 echo "stop-idle-runner.sh — a job the listener accepted but has not started"
 # The listener takes a job a second or two before its worker exists. A fake
 # listener plus the runner's own log lines stand in for that moment
-# (homelake-3 on ultra, 2026-12-12 15:45:53Z).
+# (northwind-3 on ultra, 2026-12-12 15:45:53Z).
 stamp() { date -u -v"-${1}S" '+%Y-%m-%d %H:%M:%SZ'; }
 make_listener() {
   make_runner "$1" "testowner/$1" "host-$1"

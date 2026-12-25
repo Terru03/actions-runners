@@ -133,8 +133,8 @@ describe('wait decision', () => {
     assert.equal(decide(glance({ runs: [] }, 'accountBlocked'), { repo: 'ion', pr: 96 }).state, 'pointless', 'a short name matches');
   });
 
-  // taylab-launch-kit #279 and taylab-agent-kit #21, 2026-10-24: hosted
-  // petcam-* and enjoyable-languages-site jobs were refused, and both kit
+  // launch-kit #279 and agent-kit #21, 2026-10-24: hosted
+  // lucerne-* and phrasebook-site jobs were refused, and both kit
   // waits exited 2 while their self-hosted runs were only queued on ultra.
   test('a billing block on other repos does not stop a self-hosted wait', () => {
     const g = glance({
@@ -158,12 +158,12 @@ describe('wait decision', () => {
 
   test('an older daemon names the refused repos only in the evidence', () => {
     const blocked = { id: 'account-blocked', blocking: true, title: 'GitHub is refusing jobs on 3 repos',
-      evidence: ['87 jobs refused', 'Repos: enjoyable-languages-site, petcam-android, petcam-nvr'] };
-    assert.deepEqual(refusedRepos(blocked), ['enjoyable-languages-site', 'petcam-android', 'petcam-nvr']);
+      evidence: ['87 jobs refused', 'Repos: phrasebook-site, lucerne-android, lucerne-nvr'] };
+    assert.deepEqual(refusedRepos(blocked), ['phrasebook-site', 'lucerne-android', 'lucerne-nvr']);
     const g = glance({ runs: [run(1, 'ci', { status: 'queued' })] });
     g.verdict = { ...g.verdict, open: [blocked] };
     assert.equal(decide(g, target).state, 'pending');
-    assert.equal(decide(g, { repo: 'addisdev/petcam-nvr', pr: 96 }).state, 'pointless');
+    assert.equal(decide(g, { repo: 'addisdev/lucerne-nvr', pr: 96 }).state, 'pointless');
   });
 
   test('a dead runner with nothing else serving the repo is pointless', () => {

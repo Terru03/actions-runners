@@ -41,6 +41,8 @@ An `xcode-<major>` or `xcode-<major>.<minor>` label must name the Xcode the
 runner's jobs get, or `register.sh` refuses it: the host's selected Xcode, or
 the runner's own one when it is registered with
 `FLEET_RUNNER_DEVELOPER_DIR=/Applications/Xcode-16.3.app/Contents/Developer`.
+A label with a minor version may also name an Xcode that is only installed; the
+job then has to set `DEVELOPER_DIR` itself.
 fleetd re-checks every runner daily and reports a label Xcode has since moved
 out from under as `config-drift`
 ([the rule](reference/scripts.md#scriptsxcode-labelsh)).

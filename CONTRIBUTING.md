@@ -51,7 +51,11 @@ It derives what to look for from the machine it runs on — your serial, your
 username, your hostname, your account's repo names — rather than from a list in
 the file, because a hardcoded list of forbidden strings would go stale on the
 next rename and could not ship publicly without publishing the strings it was
-meant to hide. It knows to ignore this repo's own name and clone URL.
+meant to hide. It knows to ignore this repo's own name and clone URL, and the
+names of public repos. A repo named with an everyday word counts only as
+`owner/name`. End a line with `release-check: ok` when a match is a coincidence.
+In fixtures and comments use made-up names (`northwind`, `contoso`, `OLDMAC01`):
+the workflow runs it `--offline`, where it cannot know your repos' names.
 
 Worth installing the hook before your first commit. The scrub that made this
 repo publishable found the host's serial in 26 blobs and its username in 11,

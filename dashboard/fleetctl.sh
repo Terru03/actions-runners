@@ -131,6 +131,7 @@ cmd_install() {
     <key>FLEET_TIERS_DRAIN_AFTER_S</key><string>${FLEET_TIERS_DRAIN_AFTER_S:-}</string>
     <key>FLEET_TIERS_PRIMARY_STALE_S</key><string>${FLEET_TIERS_PRIMARY_STALE_S:-}</string>
     <key>FLEET_TIERS_SELF_DRAIN</key><string>${FLEET_TIERS_SELF_DRAIN:-1}</string>
+    <key>FLEET_TIERS_STARVE_AFTER_S</key><string>${FLEET_TIERS_STARVE_AFTER_S:-}</string>
     <key>FLEET_TIERS_SELF_DRAIN_AFTER_S</key><string>${FLEET_TIERS_SELF_DRAIN_AFTER_S:-}</string>
     <key>FLEET_TIERS_SELF_RESUME_AFTER_S</key><string>${FLEET_TIERS_SELF_RESUME_AFTER_S:-}</string>
     <key>FLEET_TIERS_SELF_MIN_HOLD_S</key><string>${FLEET_TIERS_SELF_MIN_HOLD_S:-}</string>

@@ -114,8 +114,8 @@ export async function checkPosture({ sh, root, snapshot, lint = [], labelPrefix 
   const agents = await sh('/bin/launchctl', ['list'], 5000);
   const health = [`${labelPrefix}.fleet-health`, `${labelPrefix}.runner-health`].find((l) => agents.includes(l));
   items.push(health
-    ? OK('health-agent', 'Periodic health repair is loaded', health)
-    : RISK('health-agent', 'Periodic health repair is not loaded',
+    ? OK('health-agent', 'Periodic health repair is loaded', health) // release-check: ok, this check's own id
+    : RISK('health-agent', 'Periodic health repair is not loaded', // release-check: ok
       'Nothing revives a dead runner service between visits.', './healthctl.sh install', 'command'));
 
   // Workflows still asking for GitHub-hosted macOS: every one of their jobs

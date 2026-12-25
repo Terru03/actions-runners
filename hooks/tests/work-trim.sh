@@ -30,34 +30,34 @@ ago() {
   date -r "$s" +%Y%m%d%H%M 2>/dev/null || date -d "@$s" +%Y%m%d%H%M
 }
 
-# A fleet root with the hooks, one runner (homelake-3) whose workspace looks
+# A fleet root with the hooks, one runner (northwind-3) whose workspace looks
 # like ultra's after an iOS job: a checkout with ignored output, and beside it
 # DerivedData, venvs and a native build tree.
 setup() {
   cleanup
   R="$BASE/root"
-  mkdir -p "$R/hooks" "$R/homelake-3" "$BASE/outside"
+  mkdir -p "$R/hooks" "$R/northwind-3" "$BASE/outside"
   cp "$HOOKS/job-completed.sh" "$HOOKS/work-trim.sh" "$HOOKS/free-disk.sh" "$R/hooks/"
   echo 'FLEET_ADMIT_MODE=off' > "$R/fleet.env"
-  echo '{"agentName":"ultra-homelake-3"}' > "$R/homelake-3/.runner"
-  WS="$R/homelake-3/_work/homelake"
-  CO="$WS/homelake"
-  mkdir -p "$CO" "$R/homelake-3/_work/_temp/keep" "$R/homelake-3/_work/_tool/node"
+  echo '{"agentName":"ultra-northwind-3"}' > "$R/northwind-3/.runner"
+  WS="$R/northwind-3/_work/northwind"
+  CO="$WS/northwind"
+  mkdir -p "$CO" "$R/northwind-3/_work/_temp/keep" "$R/northwind-3/_work/_tool/node"
   git -C "$CO" init -q
   printf 'build/\nnode_modules/\ntest-results/\n' > "$CO/.gitignore"
   echo src > "$CO/main.swift"
   git -C "$CO" add -A && git -C "$CO" -c user.email=t@t -c user.name=t commit -qm init
-  mkdir -p "$CO/homelake-android/app/build/intermediates" "$CO/node_modules/left-pad" "$CO/test-results"
-  echo o > "$CO/homelake-android/app/build/intermediates/a.dex"
+  mkdir -p "$CO/northwind-android/app/build/intermediates" "$CO/node_modules/left-pad" "$CO/test-results"
+  echo o > "$CO/northwind-android/app/build/intermediates/a.dex"
   echo js > "$CO/node_modules/left-pad/index.js"
-  mkdir -p "$WS/DerivedData-HomelakeCompanion-iOS/Build" "$WS/venvs/ci" "$WS/duckdb-native-work/build-android"
-  echo x > "$WS/DerivedData-HomelakeCompanion-iOS/Build/obj"
+  mkdir -p "$WS/DerivedData-NorthwindCompanion-iOS/Build" "$WS/venvs/ci" "$WS/duckdb-native-work/build-android"
+  echo x > "$WS/DerivedData-NorthwindCompanion-iOS/Build/obj"
   echo x > "$WS/venvs/ci/python"
   echo x > "$WS/duckdb-native-work/build-android/libduckdb.a"
   # The native tree was last built nine days ago.
   touch -t "$(ago 12960)" "$WS/duckdb-native-work/build-android/libduckdb.a" \
     "$WS/duckdb-native-work/build-android" "$WS/duckdb-native-work"
-  # A fixture repo checked out beside the main one (taylab-launch-kit's
+  # A fixture repo checked out beside the main one (launch-kit's
   # fixture-contract) is a checkout, not a cache.
   mkdir -p "$WS/fixture-repo/.git"
   touch -t "$(ago 12960)" "$WS/fixture-repo"
@@ -67,7 +67,7 @@ setup() {
   export FLEET_ROOT="$R"
   export RUNNER_WORKSPACE="$WS"
   export GITHUB_WORKSPACE="$CO"
-  export RUNNER_NAME="ultra-homelake-3"
+  export RUNNER_NAME="ultra-northwind-3"
   export FLEET_DISK_PROBE=df
 }
 
@@ -85,19 +85,19 @@ echo "== with room on the disk: the checkout's output goes, warm caches stay =="
 setup
 out="$(FLEET_CLEANUP_PRESSURE_GB=0 hook)"
 ok "the hook exits 0" "$?" "0"
-ok "the Android build output in the checkout" "$(there "$CO/homelake-android/app/build")" "removed"
+ok "the Android build output in the checkout" "$(there "$CO/northwind-android/app/build")" "removed"
 ok "node_modules in the checkout" "$(there "$CO/node_modules")" "removed"
 ok "tracked files stay" "$(there "$CO/main.swift")" "kept"
 ok ".git stays" "$(there "$CO/.git")" "kept"
-ok "DerivedData built this job stays" "$(there "$WS/DerivedData-HomelakeCompanion-iOS")" "kept"
+ok "DerivedData built this job stays" "$(there "$WS/DerivedData-NorthwindCompanion-iOS")" "kept"
 ok "the venvs stay" "$(there "$WS/venvs")" "kept"
 ok "a native build tree unused for nine days goes" "$(there "$WS/duckdb-native-work")" "removed"
 ok "a fixture checkout beside it stays" "$(there "$WS/fixture-repo")" "kept"
 ok "an old link goes, as a link" "$(there "$WS/link-out")" "removed"
 ok "what it pointed at stays" "$(there "$BASE/outside/precious.txt")" "kept"
-ok "the runner's _temp stays" "$(there "$R/homelake-3/_work/_temp/keep")" "kept"
-ok "the runner's _tool stays" "$(there "$R/homelake-3/_work/_tool/node")" "kept"
-ok "it says what it gave back in the job log" "$(printf '%s\n' "$out" | grep -c '^work-trim: homelake-3/_work/homelake gave back')" "1"
+ok "the runner's _temp stays" "$(there "$R/northwind-3/_work/_temp/keep")" "kept"
+ok "the runner's _tool stays" "$(there "$R/northwind-3/_work/_tool/node")" "kept"
+ok "it says what it gave back in the job log" "$(printf '%s\n' "$out" | grep -c '^work-trim: northwind-3/_work/northwind gave back')" "1"
 ok "and logs each entry" "$(grep -c 'duckdb-native-work (unused 7d)' "$R/logs/work-trim.log")" "1"
 wait_trash
 ok "the detached emptier deletes the trash" "$(find "$R/.work-trash" -mindepth 1 -maxdepth 1 -name 'run.*' | wc -l | tr -d ' ')" "0"
@@ -105,7 +105,7 @@ ok "the detached emptier deletes the trash" "$(find "$R/.work-trash" -mindepth 1
 echo "== under the pressure line: the warm caches go too =="
 setup
 FLEET_CLEANUP_PRESSURE_GB=999999 hook >/dev/null
-ok "DerivedData" "$(there "$WS/DerivedData-HomelakeCompanion-iOS")" "removed"
+ok "DerivedData" "$(there "$WS/DerivedData-NorthwindCompanion-iOS")" "removed"
 ok "venvs" "$(there "$WS/venvs")" "removed"
 ok "the checkout is back to its tracked files" "$(cd "$CO" && find . -path ./.git -prune -o -type f -print | sort | tr '\n' ' ')" "./.gitignore ./main.swift "
 ok "the fixture checkout still stays" "$(there "$WS/fixture-repo")" "kept"
@@ -116,7 +116,7 @@ echo "== FLEET_WORK_TRIM_KEEP spares a cache from the pressure rule =="
 setup
 FLEET_WORK_TRIM_KEEP="venvs DerivedData-*" FLEET_CLEANUP_PRESSURE_GB=999999 hook >/dev/null
 ok "venvs kept" "$(there "$WS/venvs")" "kept"
-ok "DerivedData kept" "$(there "$WS/DerivedData-HomelakeCompanion-iOS")" "kept"
+ok "DerivedData kept" "$(there "$WS/DerivedData-NorthwindCompanion-iOS")" "kept"
 ok "but not from the unused rule" "$(there "$WS/duckdb-native-work")" "removed"
 
 echo "== the Playwright ingest still reads test-results/ before it goes =="
@@ -152,7 +152,7 @@ setup
 sed -i.bak 's/^FLEET_ADMIT_MODE=off$/FLEET_ADMIT_MODE=observe/' "$R/fleet.env"
 mkdir -p "$R/dashboard/logs" "$R/.admission/slots" "$CO/web/app/test-results"
 cp "$HOOKS/common.sh" "$R/hooks/"
-printf 'pid=%s\nts=%s\n' "$$" "$(date +%s)" > "$R/.admission/slots/ultra-homelake-3"
+printf 'pid=%s\nts=%s\n' "$$" "$(date +%s)" > "$R/.admission/slots/ultra-northwind-3"
 echo '{"suites":[{"file":"o.spec.ts","specs":[{"title":"old","tests":[{"results":[{"status":"passed"}]}]}]}]}' \
   > "$CO/web/app/test-results/results.json"
 touch -t "$(ago 90)" "$CO/web/app/test-results/results.json"
@@ -177,14 +177,14 @@ echo "== it acts only on the job's own workspace under this fleet root =="
 setup
 RUNNER_WORKSPACE="$BASE/outside" FLEET_CLEANUP_PRESSURE_GB=999999 hook >/dev/null
 ok "a workspace outside the root" "$(there "$BASE/outside/precious.txt")" "kept"
-RUNNER_WORKSPACE="$R/homelake-3/_work/_temp" FLEET_CLEANUP_PRESSURE_GB=999999 hook >/dev/null
-ok "the runner's own _temp is not a workspace" "$(there "$R/homelake-3/_work/_temp/keep")" "kept"
-RUNNER_WORKSPACE="homelake-3/_work/homelake" FLEET_CLEANUP_PRESSURE_GB=999999 hook >/dev/null
+RUNNER_WORKSPACE="$R/northwind-3/_work/_temp" FLEET_CLEANUP_PRESSURE_GB=999999 hook >/dev/null
+ok "the runner's own _temp is not a workspace" "$(there "$R/northwind-3/_work/_temp/keep")" "kept"
+RUNNER_WORKSPACE="northwind-3/_work/northwind" FLEET_CLEANUP_PRESSURE_GB=999999 hook >/dev/null
 ok "a relative path" "$(there "$WS/venvs")" "kept"
-mv "$R/homelake-3/.runner" "$R/homelake-3/.runner.off"
+mv "$R/northwind-3/.runner" "$R/northwind-3/.runner.off"
 FLEET_CLEANUP_PRESSURE_GB=999999 hook >/dev/null
 ok "a folder that is not a runner" "$(there "$WS/venvs")" "kept"
-mv "$R/homelake-3/.runner.off" "$R/homelake-3/.runner"
+mv "$R/northwind-3/.runner.off" "$R/northwind-3/.runner"
 FLEET_WORK_TRIM=0 FLEET_CLEANUP_PRESSURE_GB=999999 hook >/dev/null
 ok "FLEET_WORK_TRIM=0 turns it off" "$(there "$CO/node_modules")" "kept"
 unset RUNNER_WORKSPACE

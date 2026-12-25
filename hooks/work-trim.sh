@@ -5,7 +5,7 @@
 # whatever the workflows park in $RUNNER_WORKSPACE so the next build is
 # incremental (DerivedData-*, venvs, venv-kit-*, node-kit-*, gradle-kit-*,
 # spm-kit-*, duckdb-native-work). With 100 runners on one disk that is the
-# disk: on ultra (2026-11-05) homelake-3/_work/homelake was 11 GB for a 1.4 GB
+# disk: on ultra (2026-11-05) northwind-3/_work/northwind was 11 GB for a 1.4 GB
 # checkout, and a busy night took the host from 80 to 59 GB in 40 minutes,
 # under the 70 GB admission floor, faster than cleanup.sh's 15-minute tick.
 #
@@ -20,7 +20,8 @@
 #     test output). actions/checkout runs `git clean -ffdx` before the next job
 #     anyway (no workflow in the fleet sets `clean: false`), so this only moves
 #     that deletion from the next job's start to this job's end. Tracked files
-#     and .git stay: the next fetch is still incremental.
+#     and .git stay: the next fetch is still incremental. (A .git grown far
+#     past its repository is cleanup.sh's to deal with, on an idle runner.)
 #   - the workspace's warm caches (every entry beside the checkout that is not
 #     itself a git checkout), when the disk is under the pressure line
 #     (FLEET_CLEANUP_PRESSURE_GB, else the admission floor + 20 GB, the same

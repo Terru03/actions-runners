@@ -34,8 +34,8 @@ describe('GitHub-only registrations', () => {
   const reg = (name, extra = {}) => ({ name, repo: `addisdev/${name.split('-').slice(1).join('-')}`, unattributed: true, ghStatus: 'offline', ...extra });
   test('an offline one is a standing risk for the owner, with when it was last online', async () => {
     const fleetRunners = [
-      reg('RL6P9G7WYT-copilot-suite', { lastOnlineAt: Date.UTC(2026, 11, 6, 20, 15), watchedSince: Date.UTC(2026, 11, 6, 9) }),
-      reg('worklake-mac', { repo: 'addisdev/worklake', watchedSince: Date.UTC(2026, 11, 6, 9) }),
+      reg('OLDMAC01-woodgrove-suite', { lastOnlineAt: Date.UTC(2026, 11, 6, 20, 15), watchedSince: Date.UTC(2026, 11, 6, 9) }),
+      reg('litware-mac', { repo: 'addisdev/litware', watchedSince: Date.UTC(2026, 11, 6, 9) }),
       reg('server-app-release', { ghStatus: 'online' }),
       { name: 'forge-web', repo: 'addisdev/web', ghStatus: 'offline', unattributed: false },
     ];
@@ -43,7 +43,7 @@ describe('GitHub-only registrations', () => {
     assert.equal(item.ok, false);
     assert.equal(item.who, 'owner');
     assert.match(item.title, /^2 runner registration/);
-    assert.equal(item.detail, 'RL6P9G7WYT-copilot-suite (copilot-suite): last online 2026-12-06 20:15Z; worklake-mac (worklake): not online since 2026-12-06 09:00Z');
+    assert.equal(item.detail, 'OLDMAC01-woodgrove-suite (woodgrove-suite): last online 2026-12-06 20:15Z; litware-mac (litware): not online since 2026-12-06 09:00Z');
   });
   test('none offline: ok', async () => {
     const item = byId(await checkPosture({ ...base, snapshot: { fleetRunners: [reg('server-app-release', { ghStatus: 'online' })] } }))['github-only-runners'];
@@ -70,7 +70,7 @@ describe('checkPosture', () => {
     assert.equal(i.sleep.ok, true);
     assert.equal(i.hooks.ok, true);
     assert.equal(i.versions.ok, true);
-    assert.equal(i['health-agent'].ok, true);
+    assert.equal(i['health-agent'].ok, true); // release-check: ok
     assert.equal(i['hosted-runners'].ok, false);
     assert.equal(i.behind.ok, true);
     assert.equal(r.open, 3);
@@ -99,6 +99,6 @@ describe('checkPosture', () => {
     assert.match(i.hooks.title, /missing on 8/);
     assert.equal(i.versions.ok, false);
     assert.match(i.behind.title, /3 commit/);
-    assert.equal(i['health-agent'].ok, false);
+    assert.equal(i['health-agent'].ok, false); // release-check: ok
   });
 });

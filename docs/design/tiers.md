@@ -26,8 +26,8 @@ primary runner, a floor runner, or a runner on a host with no agent, such as
 the Mini's release runners) has the same repo, every one of its labels, and no
 operator drain. Draining it would not send its jobs to the primary; it would
 strand them. Pairing is by label set, not by repo: on 2026-10-19/20
-`ultra-home-agent` (`ci`) was home-agent's only `ci` runner, its "twin" on the
-Mini a `release` runner, and every home-agent PR queued behind the overflow
+`ultra-lamp-agent` (`ci`) was lamp-agent's only `ci` runner, its "twin" on the
+Mini a `release` runner, and every lamp-agent PR queued behind the overflow
 drain until someone resumed it by hand. A sole runner is drained only on a host
 that cannot admit, like the floor. When GitHub does not report a runner's
 labels the controller keeps its last reading rather than guess.
@@ -122,8 +122,8 @@ A runner with no twin used to stay online at the cap ("never strand a repo").
 GitHub then gave it jobs the hook could only hold, and **a held job is in
 progress as far as GitHub is concerned: the hold counts against its
 `timeout-minutes`.** On 2026-10-16 ultra was under its disk floor, so no
-homelake runner had a twin. runner-host's lane sat at its cap of 2, and every
-job its homelake runners took waited in the hook. `release-check` (30 min)
+northwind runner had a twin. runner-host's lane sat at its cap of 2, and every
+job its northwind runners took waited in the hook. `release-check` (30 min)
 timed out after a 26 min hold for a 4 min job, with every step green, and
 `words` (10 min) timed out six times. Of the 94 holds on runner-host that day
 that ended cancelled, 54 had waited 28 min or more.
@@ -154,6 +154,95 @@ minimum hold), every parked runner comes back as before. The decision's
 `release` block shows the slots left and which runner each slot is for.
 `FLEET_TIERS_PARK=0` restores the old rule.
 
+### A run that waits too long reserves its lane
+
+Free slots are a fair order only among runs that wait for one. A runner that is
+awake and busy never does: when its job ends it takes its repo's next queued job
+within seconds, between two controller steps, so it is never seen idle and never
+drained. While enough runners chain like that, the lane stays over its cap, no
+slot is ever free, and a parked repo's run waits however old it is.
+
+On 2026-12-23 forge's heavy lane read 4/4 with up to 15 more jobs held for hours.
+A `postgres 17` job of a primary-only repo, queued at 19:40Z, was still queued at
+02:40Z the next day with its three runners parked. Of the 155 heavy jobs that
+started from 19:40Z to 02:00Z, 117 were taken within a minute of the same
+runner's last job, 30 by a runner just released for a slot (112 of the 119
+releases came while the heavy lane was full, so for a light run, and GitHub can
+hand such a runner a heavy job), and 8 by one that was online and idle.
+
+So a queued run **reserves** its lane when all of these hold:
+
+- it has waited `FLEET_TIERS_STARVE_AFTER_S` (30 min);
+- a parked primary runner with no standby twin fits it, and no runner that is
+  awake does, busy or idle, on either host (an awake one takes it next);
+- its lane has no free slot, and GitHub is not the one holding it;
+- one of its queued jobs is known;
+- it has not had a slot within the same wait.
+
+The last two keep a reservation from lasting forever. The first deploy, on
+2026-12-24, was rolled back after two minutes: GitHub still listed five runs from
+12-07 as queued with no job at all, and the lane was reserved for the oldest. No
+runner can start such a run, so the reservation would never have ended. A run
+with no known job now also stands behind every run that has one when slots are
+given out. A run GitHub holds for a concurrency group reads as waiting for the
+host while its runners are parked; it gets a slot, does not start, and may
+reserve again only after another full wait.
+
+While a lane is reserved, its **busy** runners are drained too, with the reason
+`heavy lane reserved for run ...`. Each finishes the job it has, held or
+running, and stops instead of taking another. The lane falls below its cap, and
+the slot goes to the oldest run by the rules above. The reservation ends when the
+run is released; the runners it stopped are parked like any other and come back
+one per free slot.
+
+It changes the order, not the amount. The run is still released only into a free
+slot, so the cap holds and it spends none of its `timeout-minutes` in the hook.
+Jobs already held in the hook go first, because their timeouts are running: the
+wait ends after those, not at once. A light repo's runners are no members of the
+heavy lane and are left alone, as is an operator's drain.
+
+The cost is throughput while a lane is reserved: with no held job ready to take
+over, a freed slot stands empty for up to a step plus a runner start (about a
+minute). `decision.release.starving` lists the runs a lane is reserved for, and
+the log line adds `heavy reserved for <repo> run <id> (queued <n>m)`.
+`FLEET_TIERS_STARVE_AFTER_S=0` turns it off.
+
+#### When the reservation does not help, and what was tried
+
+"The wait ends after those" assumes the hook's line gets shorter. On forge on
+2026-12-24 it did not. The heavy lane was reserved on every step for 1.7 hours,
+and no overdue run got a slot: 23.8 jobs an hour joined the hook's heavy line
+and about 16 an hour started. Of the 23.8, 20.8 came by a runner released
+minutes before for a light job and then handed a heavy one.
+
+So a guard was built: while a heavy run is overdue, do not release a runner for
+a light job if a queued heavy job fits it too, unless the light run is overdue
+itself. It passed its tests and was left out, because of what it did to a
+simulation of forge over its recorded jobs (GitHub's hand-out, the hook's lanes,
+a step every 55 s). From 12-23 12:00Z to 12-24 17:20Z, 892 heavy and 2,264 light
+jobs:
+
+| Rule | Heavy: mean wait | over 4 h | longest | Light: mean wait | over 1 h |
+|---|---|---|---|---|---|
+| As it is | 159 min | 146 | 27.2 h | 40 min | 413 |
+| The guard | 172 min | 209 | 23.6 h | 50 min | 542 |
+| The oldest overdue run joins the hook's line, one each 30 min | 191 min | 304 | 9.7 h | 71 min | 503 |
+| Overdue runs join it, two in line at a time | 197 min | 295 | 10.8 h | 81 min | 590 |
+
+Two other windows (12-18 to 12-20, 12-22 to 12-23) say the same; in a quiet one
+(12-20 to 12-22) the guard changes nothing. Each rule shortens the longest wait and lengthens the usual
+one, for heavy and light jobs both: a held heavy job occupies a runner its
+repo's light jobs need, and a line kept empty leaves slots standing between jobs.
+
+The lane is short of capacity, not badly ordered. In the same simulation a fifth
+heavy slot takes the heavy mean from 159 to 56 minutes and the light mean from 40
+to 10, but the simulation gives every job its recorded run time, and forge has no
+CPU for a fifth: with four heavy jobs running it was 0 to 1 % idle, most of it
+headless Chrome in web tests. What shortens these waits is less heavy work or
+another host, not another rule here. The simulation leaves out the standby host
+and jobs canceled while queued, so read it for the difference between rules, not
+for the waits themselves.
+
 ### Two lanes, when the hook enforces them
 
 With `FLEET_ADMIT_LANES=enforce` the hook meters `heavy` and `light` jobs on
@@ -172,6 +261,10 @@ the hook does.
 - A queued run is released into the lane of its queued jobs, only while that
   lane and the total have a free slot. Light runs keep moving while the heavy
   lane is full.
+- A run whose queued jobs ask for different labels stands in the queue once per
+  label set (`queueEntries`), each entry with its own jobs' lanes and its own
+  queue cause. Slots, wake-ups, the night rule and reservations work per entry
+  (see "One run, several label sets" below).
 - An idle runner sheds while either lane is at cap, because GitHub may hand it
   a job of either kind; a runner kept online for a queued light run is not
   parked. Two exceptions since 12-05: a runner of a **light repo** is no member
@@ -202,6 +295,12 @@ the hook does.
   the hook as it would have before. Each release is one runner for one run, so
   this costs at most one held job per release.
 
+- A Simulator runner's job is never light, whatever the job does: the hook puts
+  it in the Simulator lane by the runner's name (`FLEET_SIMULATOR_RUNNERS`), so
+  it needs a heavy slot and a Simulator slot, and the controller releases it
+  only into those. A repo whose runners are all Simulator runners has no light
+  jobs, and free light slots do nothing for it.
+
 On 12-02 the single lane read forge 10/8 (six heavy jobs held), released
 nothing, and kept 65 of 75 runners parked while the light lane sat empty and
 48 runs queued. `FLEET_TIERS_BUILD_CAP`, when set, still overrides: the
@@ -219,6 +318,40 @@ Two costs. A parked repo's next job starts a tick plus a runner start later
 (about 15–30 s) than a held one would have been admitted. And if fleetd stops,
 parked runners stay parked until it is back, where twin drains at least left
 the twin serving.
+
+### One run, several label sets
+
+Until 2026-12-24 a queued run stood in the queue once, with the labels of its
+first queued job and the lanes of all of them. A contoso run whose first queued job
+asked for `ultra` therefore fitted no runner on forge, and its light `ci` jobs
+got no slot there while forge's `ci` runners sat parked and the light lane had
+room. The reverse could happen too: a runner released into the light lane for a
+light job only another runner can take.
+
+Of 11,665 light jobs of mixed repos from 12-10 to 12-24, 2,590 waited over ten
+minutes in GitHub's queue, all with light slots free on forge. What their
+runners on forge were doing:
+
+| | Jobs |
+|---|---|
+| Every fitting runner busy, running or held in the hook (northwind 1,331) | 1,668 |
+| No runner on forge carries the job's labels | 798 |
+| A fitting runner parked for over ten minutes | 124 |
+
+Of the 124, 53 were contoso's and hidden this way; most of the others were waiting
+out a drain of the whole host on 12-13. Replayed over the same two weeks (a
+sample every four minutes), the samples in which a queued light contoso job had a
+fitting runner on forge that was given to nothing fall from 147 to 13, and in
+the 13 the total was at its cap. Heavy releases are the same, 106 and 106. No
+other repo changes by more than two samples.
+
+A runner released for a light job can still be handed a heavy one. Over the same
+two weeks, of the releases made while the heavy lane was full, that happened to 3
+of 687 when the repo had no heavy job queued and to 335 of 678 when it had one.
+Refusing the release while the repo already has a job held in the hook would
+have spared 98 of those holds and kept 112 light jobs waiting, so there is no
+such rule: the job counts heavy from the next step, no heavy run is released on
+top of it, and the hook's timeout budget covers its hold.
 
 ### Evidence and self-checks
 
@@ -331,8 +464,8 @@ the tier is active.
 window logs one line, and outside it one line per change:
 
 ```
-standby night[enforce]: ultra: at most 2 busy CI runners until 06:00: 2 busy, 0 slot(s), 7 run(s) waiting (1 only ultra can run); drain ultra-jerv-2, drain ultra-aliquant
-standby night[observe]: ...; would drain ultra-jerv-2
+standby night[enforce]: ultra: at most 2 busy CI runners until 06:00: 2 busy, 0 slot(s), 7 run(s) waiting (1 only ultra can run); drain ultra-contoso-2, drain ultra-fabrikam
+standby night[observe]: ...; would drain ultra-contoso-2
 ```
 
 The decision is `tiers.night` on `/api/state` (`hosts`, `slotted`, `actions`),

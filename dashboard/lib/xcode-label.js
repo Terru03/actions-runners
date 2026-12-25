@@ -4,7 +4,8 @@
 // The rule lives in scripts/xcode-label.sh, which register.sh and
 // join-host.sh source: a label `xcode-<major>` or `xcode-<major>.<minor>` must
 // name the Xcode a job on that runner gets (the runner's DEVELOPER_DIR, else
-// the host's selected Xcode). register.sh enforces it on the day a runner is
+// the host's selected Xcode), or, with a minor version, one installed beside
+// the selected one for a job to select itself. register.sh enforces it on the day a runner is
 // made; this module catches the day after, when Xcode is updated or reselected
 // under labels that were true when they were written.
 //
@@ -48,10 +49,11 @@ export function matchesLabel(label, version) {
 
 /** Parse `xcode-label.sh facts` output. */
 export function parseFacts(text, checkedAt = Date.now()) {
-  const facts = { checkedAt, selected: null, runners: {} };
+  const facts = { checkedAt, selected: null, installed: [], runners: {} };
   for (const line of String(text ?? '').split('\n')) {
     const f = line.split('\t');
     if (f[0] === 'selected') facts.selected = { developerDir: f[1] || null, version: f[2] || null };
+    else if (f[0] === 'installed' && f[2]) facts.installed.push({ developerDir: f[1], version: f[2] });
     else if (f[0] === 'runner' && f[1]) facts.runners[f[1]] = { developerDir: f[2] || null, version: f[3] || null };
   }
   return facts.selected ? facts : null;
@@ -102,6 +104,16 @@ function defaultRun(script, args) {
 }
 
 /**
+ * Does LABEL pin a minor version (`xcode-26.6`) that is installed beside the
+ * selected Xcode? An agent from before `installed` lines has no list.
+ */
+export function isInstalled(label, facts) {
+  return LABEL_RE.exec(String(label ?? ''))?.[2] != null
+    && Boolean(facts?.selected?.version)
+    && (facts.installed ?? []).some((x) => matchesLabel(label, x.version) === 'match');
+}
+
+/**
  * Drift findings for every host whose Xcode facts are known.
  *
  * Each host lists the runners IT reported (its runner directories), joined to
@@ -119,7 +131,8 @@ export function xcodeLabelDrift(hosts = []) {
     if (!facts?.selected) continue;
     const sel = facts.selected;
     const selText = sel.version ? `Xcode ${sel.version} is selected` : 'no Xcode answers (xcodebuild -version fails)';
-    const hostBad = (h.labels ?? []).filter((l) => matchesLabel(l, sel.version) === 'mismatch');
+    const hostBad = (h.labels ?? [])
+      .filter((l) => matchesLabel(l, sel.version) === 'mismatch' && !isInstalled(l, facts));
     if (hostBad.length) {
       out.push({
         severity: 'warning',
@@ -137,7 +150,8 @@ export function xcodeLabelDrift(hosts = []) {
     for (const r of h.runners ?? []) {
       const own = r.dirName ? facts.runners?.[r.dirName] : null;
       const got = own ?? sel;
-      const bad = (r.labels ?? []).filter((l) => matchesLabel(l, got.version) === 'mismatch');
+      const bad = (r.labels ?? [])
+        .filter((l) => matchesLabel(l, got.version) === 'mismatch' && (own || !isInstalled(l, facts)));
       if (!bad.length) continue;
       const where = own ? `its DEVELOPER_DIR (${own.developerDir}) is ${own.version ? `Xcode ${own.version}` : 'not an Xcode that answers'}` : selText;
       out.push({

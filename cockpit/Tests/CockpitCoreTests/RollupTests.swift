@@ -166,8 +166,8 @@ struct WaiterTests {
         #expect(why.hasPrefix("GitHub is refusing jobs on 2 repos: ion's jobs are refused"))
     }
 
-    // taylab-launch-kit #279 and taylab-agent-kit #21, 2026-10-24: hosted
-    // petcam-* and enjoyable-languages-site jobs were refused, and both kit
+    // launch-kit #279 and agent-kit #21, 2026-10-24: hosted
+    // lucerne-* and phrasebook-site jobs were refused, and both kit
     // waits exited 2 while their self-hosted runs were only queued on ultra.
     @Test func aBillingBlockOnOtherReposDoesNotStopASelfHostedWait() throws {
         var g = try Fixtures.glance("accountBlocked")
@@ -198,15 +198,15 @@ struct WaiterTests {
 
     @Test func anOlderDaemonNamesRefusedReposInTheEvidence() throws {
         var f = Finding(id: "account-blocked", tone: .warning, title: "GitHub is refusing jobs on 3 repos", sentence: nil,
-                        evidence: ["87 jobs refused", "Repos: enjoyable-languages-site, petcam-android, petcam-nvr"], next: nil)
+                        evidence: ["87 jobs refused", "Repos: phrasebook-site, lucerne-android, lucerne-nvr"], next: nil)
         f.blocking = true
-        #expect(f.refusedRepos == ["enjoyable-languages-site", "petcam-android", "petcam-nvr"])
+        #expect(f.refusedRepos == ["phrasebook-site", "lucerne-android", "lucerne-nvr"])
         var g = try glance(runs: [run(1, "ci", status: "queued")])
         g.verdict.open = [f]
         guard case .waiting = Waiter.decide(g, verdict: g.verdict, target: target) else {
             Issue.record("expected waiting"); return
         }
-        guard case .pointless = Waiter.decide(g, verdict: g.verdict, target: WaitTarget(repo: "addisdev/petcam-nvr", pr: 96)) else {
+        guard case .pointless = Waiter.decide(g, verdict: g.verdict, target: WaitTarget(repo: "addisdev/lucerne-nvr", pr: 96)) else {
             Issue.record("expected pointless for a refused repo"); return
         }
     }
